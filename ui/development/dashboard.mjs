@@ -253,6 +253,25 @@ function qualityPanel(parent,scope,report) {
     parent.append(el('p',number(scope.ci.queueSamples)+' enqueue observations','method sample-count'));
   }
   externalTiming(parent,'CI enqueue to finish',scope.ci);
+  const builds=array(scope.ci?.recentBuildsets);
+  if (builds.length) {
+    const details=el('details');details.id='recent-ci';
+    details.append(el('summary','Recent CI buildsets ('+number(builds.length)+')'));
+    for (const build of builds) {
+      const row=el('div',null,'build-row');
+      const name=el('b',build.pipeline||'CI');
+      row.append(name,document.createTextNode(' · '+(build.result||'In progress')+' · '+stamp(build.enqueuedAt)+' UTC'));
+      if (typeof build.uuid==='string') row.append(el('small',build.uuid,'secondary'));
+      const facts=build.available===false?'Attempt details unavailable.':[
+        number(build.distinctJobs)+' jobs',number(build.reportedAttempts)+' attempts',
+        number(build.retryAttempts)+' retries',number(build.retryLimitAttempts)+' retry limits',
+        duration(build.workerSeconds)+' worker time',duration(build.retryWorkerSeconds)+' on retries'
+      ].join(' · ');
+      row.append(el('p',facts,'method'));details.append(row);
+    }
+    details.append(el('p','Worker time adds elapsed time from individual attempts, including overlapping jobs.','panel-note'));
+    parent.append(details);
+  }
   externalTiming(parent,'Integration to protected main',scope.promotion);
   parent.append(el('p','CI and promotion timing are measured separately and can overlap card stages.','panel-note'));
 }
@@ -290,6 +309,33 @@ function coveragePanel(parent,scope,report) {
   for(const source of array(report.sources)){
     if(typeof source.name!=='string') continue;
     const line=el('p',null,'method');line.append(el('b',source.name),document.createTextNode(' · '+[source.status,source.detail].filter(v=>typeof v==='string'&&v).join(' · ')));parent.append(line);
+  }
+  const reasons=array(c.unknownReasons);
+  if (reasons.length) {
+    const details=el('details');details.id='unknown-reasons';
+    details.append(el('summary','Unattributed time by cause'));
+    table(details,[['Cause'],['Card time','numeric'],['Share','numeric'],['Cards','numeric']],reasons.map(row=>[
+      row.label||pretty(row.key),duration(row.seconds),
+      valid(row.seconds)&&valid(c.unknownSeconds)&&c.unknownSeconds>0?pct(100*row.seconds/c.unknownSeconds):'—',number(row.cards)
+    ]),'Recorded causes of unattributed card time');
+    const cards=array(c.largestUnknownCards);
+    if (cards.length) {
+      details.append(el('h3','Cards with the most unattributed time','detail-heading'));
+      table(details,[['Card'],['Observed cause'],['Card time','numeric']],cards.map(row=>[
+        anchor(row.id,report.projectId),pretty(row.reason),duration(row.seconds)
+      ]),'Largest sources of unattributed card time');
+    }
+    parent.append(details);
+  }
+  const holds=array(c.holdObservations);
+  if (holds.length) {
+    const details=el('details');details.id='hold-observations';
+    details.append(el('summary','Repeated hold observations ('+number(holds.length)+')'));
+    table(details,[['Card'],['Observed hold'],['Samples','numeric'],['Observed span','numeric']],holds.map(row=>[
+      anchor(row.id,report.projectId),pretty(row.reason),number(row.samples),duration(row.observedSpanSeconds)
+    ]),'Hold spans between consecutive observations');
+    details.append(el('p','Each span runs from the first to the latest consecutive observation of the same hold.','panel-note'));
+    parent.append(details);
   }
   const hist=array(scope.history);
   if(hist.length){
