@@ -253,6 +253,25 @@ function qualityPanel(parent,scope,report) {
     parent.append(el('p',number(scope.ci.queueSamples)+' enqueue observations','method sample-count'));
   }
   externalTiming(parent,'CI enqueue to finish',scope.ci);
+  const builds=array(scope.ci?.recentBuildsets);
+  if (builds.length) {
+    const details=el('details');details.id='recent-ci';
+    details.append(el('summary','Recent CI buildsets ('+number(builds.length)+')'));
+    for (const build of builds) {
+      const row=el('div',null,'build-row');
+      const name=el('b',build.pipeline||'CI');
+      row.append(name,document.createTextNode(' · '+(build.result||'In progress')+' · '+stamp(build.enqueuedAt)+' UTC'));
+      if (typeof build.uuid==='string') row.append(el('small',build.uuid,'secondary'));
+      const facts=build.available===false?'Attempt details unavailable.':[
+        number(build.distinctJobs)+' jobs',number(build.reportedAttempts)+' attempts',
+        number(build.retryAttempts)+' retries',number(build.retryLimitAttempts)+' retry limits',
+        duration(build.workerSeconds)+' worker time',duration(build.retryWorkerSeconds)+' on retries'
+      ].join(' · ');
+      row.append(el('p',facts,'method'));details.append(row);
+    }
+    details.append(el('p','Worker time adds elapsed time from individual attempts, including overlapping jobs.','panel-note'));
+    parent.append(details);
+  }
   externalTiming(parent,'Integration to protected main',scope.promotion);
   parent.append(el('p','CI and promotion timing are measured separately and can overlap card stages.','panel-note'));
 }
@@ -276,6 +295,9 @@ function modelPanel(parent,scope) {
   table(parent,[['Stage'],['Model'],['Sessions','numeric']],rows.map(row=>[pretty(row.stage),row.model??'Unspecified',number(row.sessions)]),'Observed model-session starts by stage');
   parent.append(el('p','Session starts supply the model and stage shown here.','panel-note'));
 }
+function previewCount(rows,total) {
+  return valid(total?.observed)&&total.observed>rows.length?number(rows.length)+' of '+number(total.observed):number(rows.length);
+}
 function coveragePanel(parent,scope,report) {
   const heartbeat=report.reporter||{};
   const health=el('p');health.append(el('b',heartbeat.name||'Reporting agent'));
@@ -291,10 +313,37 @@ function coveragePanel(parent,scope,report) {
     if(typeof source.name!=='string') continue;
     const line=el('p',null,'method');line.append(el('b',source.name),document.createTextNode(' · '+[source.status,source.detail].filter(v=>typeof v==='string'&&v).join(' · ')));parent.append(line);
   }
+  const reasons=array(c.unknownReasons);
+  if (reasons.length) {
+    const details=el('details');details.id='unknown-reasons';
+    details.append(el('summary','Unattributed time by cause'));
+    table(details,[['Cause'],['Card time','numeric'],['Share','numeric'],['Cards','numeric']],reasons.map(row=>[
+      row.label||pretty(row.key),duration(row.seconds),
+      valid(row.seconds)&&valid(c.unknownSeconds)&&c.unknownSeconds>0?pct(100*row.seconds/c.unknownSeconds):'—',number(row.cards)
+    ]),'Recorded causes of unattributed card time');
+    const cards=array(c.largestUnknownCards);
+    if (cards.length) {
+      details.append(el('h3','Cards with the most unattributed time','detail-heading'));
+      table(details,[['Card'],['Observed cause'],['Card time','numeric']],cards.map(row=>[
+        anchor(row.id,report.projectId),pretty(row.reason),duration(row.seconds)
+      ]),'Largest sources of unattributed card time');
+    }
+    parent.append(details);
+  }
+  const holds=array(c.holdObservations);
+  if (holds.length) {
+    const details=el('details');details.id='hold-observations';
+    details.append(el('summary','Repeated hold observations ('+previewCount(holds,scope.previewCounts?.holdObservations)+')'));
+    table(details,[['Card'],['Observed hold'],['Samples','numeric'],['Observed span','numeric']],holds.map(row=>[
+      anchor(row.id,report.projectId),pretty(row.reason),number(row.samples),duration(row.observedSpanSeconds)
+    ]),'Hold spans between consecutive observations');
+    details.append(el('p','Each span runs from the first to the latest consecutive observation of the same hold.','panel-note'));
+    parent.append(details);
+  }
   const hist=array(scope.history);
   if(hist.length){
     const detail=el('details');
-    detail.append(el('summary','Queue snapshots ('+number(hist.length)+')'));
+    detail.append(el('summary','Queue snapshots ('+previewCount(hist,scope.previewCounts?.history)+')'));
     table(detail,[['Sample UTC'],['In progress','numeric'],['Queued','numeric'],['Blocked','numeric'],['Review','numeric']],
       [...hist].reverse().map(v=>[stamp(v.at),number(v.wip),number(v.queued),number(v.blocked),number(v.inReview)]),'Recent reporting-agent queue snapshots');
     parent.append(detail);
