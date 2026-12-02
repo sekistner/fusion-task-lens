@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cardHref, duration, periods, readDocument } from './development/dashboard.mjs';
+import { cardHref, duration, periods, readDocument, programmeRecord, preciseDuration } from './development/dashboard.mjs';
 
 const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
@@ -30,4 +30,15 @@ test('open a card in the project that produced the report',()=>{
   assert.equal(cardHref('DEV-12','example project'),'/?project=example+project&task=DEV-12');
   assert.equal(cardHref('DEV-12'),'/?task=DEV-12');
   assert.equal(cardHref('elsewhere','example'),null);
+});
+
+test('use only a protected source with a valid completed step count',()=>{
+  const record={completed:7,total:12,revision:'a'.repeat(40)};
+  assert.equal(programmeRecord(record),record);
+  for(const item of [{...record,completed:13},{...record,total:0},{...record,completed:2.5},{...record,revision:'latest'},{...record,available:false},null]){
+    assert.equal(programmeRecord(item),null);
+  }
+  assert.equal(preciseDuration(21),'21s');
+  assert.equal(preciseDuration(95),'1m 35s');
+  assert.equal(preciseDuration(null),'—');
 });
