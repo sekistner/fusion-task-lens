@@ -3,6 +3,7 @@ kind: Kustomization
 configMapGenerator:
   - name: fusion-task-lens-development
     files:
+      - links.json
       - index.html
       - dashboard.mjs
       - dashboard.css

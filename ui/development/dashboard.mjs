@@ -77,6 +77,15 @@ export function cardHref(id, projectId) {
   query.set('task',id);
   return '/?'+query.toString();
 }
+export function buildsetHref(base,id) {
+  if(typeof base!=='string' || typeof id!=='string' || !/^[a-f0-9]{32}$/i.test(id)) return null;
+  try {
+    const url=new URL(base);
+    if(!['https:','http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
+       !/^\/t\/[a-z0-9_-]+\/buildset\/$/i.test(url.pathname)) return null;
+    return new URL(id,url).href;
+  } catch {return null;}
+}
 function anchor(id, projectId) {
   const href=cardHref(id,projectId);
   if(!href) return el('span','—');
@@ -229,7 +238,7 @@ function externalTiming(parent,label,data) {
   if(data.complete===false)facts.push('Partial source coverage');
   if(facts.length)parent.append(el('p',facts.join(' · '),'method sample-count'));
 }
-function qualityPanel(parent,scope,report) {
+function qualityPanel(parent,scope,report,links) {
   heading(parent,'Review, CI and promotion');
   measure(parent,'Review queue now',number(scope.inReview));
   measure(parent,'Retry events',number(scope.retryEvents));
@@ -261,7 +270,12 @@ function qualityPanel(parent,scope,report) {
       const row=el('div',null,'build-row');
       const name=el('b',build.pipeline||'CI');
       row.append(name,document.createTextNode(' · '+(build.result||'In progress')+' · '+stamp(build.enqueuedAt)+' UTC'));
-      if (typeof build.uuid==='string') row.append(el('small',build.uuid,'secondary'));
+      if (typeof build.uuid==='string') {
+        const href=buildsetHref(links?.zuulBuildsetBase,build.uuid);
+        const trace=el(href?'a':'small',build.uuid,'secondary');
+        if(href){trace.href=href;trace.target='_blank';trace.rel='noopener noreferrer';trace.title='Open this CI buildset';}
+        row.append(trace);
+      }
       const facts=build.available===false?'Attempt details unavailable.':[
         number(build.distinctJobs)+' jobs',number(build.reportedAttempts)+' attempts',
         number(build.retryAttempts)+' retries',number(build.retryLimitAttempts)+' retry limits',
@@ -355,7 +369,7 @@ function start() {
   const search=new URLSearchParams(location.search);
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
-  let report,lastFailure='',busy=false;
+  let report,links={},lastFailure='',busy=false;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   function render(){
     if(!report)return;
@@ -395,7 +409,7 @@ function start() {
     ui('timing-note').textContent=period.label+' · UTC';
     ui('block-note').textContent='Current snapshot · '+stamp(report.generatedAt)+' UTC';
     for(const [id,fn] of Object.entries({'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
-      const panel=ui(id);panel.replaceChildren();fn(panel,scope,report);
+      const panel=ui(id);panel.replaceChildren();fn(panel,scope,report,links);
     }
   }
   async function refresh(){
@@ -426,6 +440,10 @@ function start() {
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
   window.addEventListener('storage',e=>{if(e.key==='fn.authToken')refresh();});
   setInterval(()=>{if(!document.hidden)refresh();},60000);
+  // A deployment may publish its native CI address in this same-origin static file.
+  fetch('./links.json',{credentials:'omit',cache:'no-cache',redirect:'error'}).then(async response=>{
+    if(response.ok){links=await response.json();if(report)render();}
+  }).catch(()=>{});
   refresh();
 }
 if(typeof document!=='undefined')start();

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cardHref, duration, periods, readDocument, programmeRecord, preciseDuration } from './development/dashboard.mjs';
+import { buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration } from './development/dashboard.mjs';
 
 const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
@@ -41,4 +41,14 @@ test('use only a protected source with a valid completed step count',()=>{
   assert.equal(preciseDuration(21),'21s');
   assert.equal(preciseDuration(95),'1m 35s');
   assert.equal(preciseDuration(null),'—');
+});
+
+test('link measured buildsets only to the configured native CI view',()=>{
+  const id='a'.repeat(32),base='https://ci.example.invalid/t/sample/buildset/';
+  assert.equal(buildsetHref(base,id),base+id);
+  for(const other of ['javascript:alert(1)','https://example.invalid/elsewhere/','https://person@example.invalid/t/one/buildset/','https://ci.example.invalid/t/sample/buildset/?token=x']){
+    assert.equal(buildsetHref(other,id),null);
+  }
+  assert.equal(buildsetHref(base,'../jobs'),null);
+  assert.equal(buildsetHref('',id),null);
 });

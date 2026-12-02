@@ -102,3 +102,5 @@ The concept draws on [MetaCogAgent](https://arxiv.org/abs/2605.17292): task-capa
 [Process and UI design](docs/user-experience.md) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
 Independent community project, MIT licensed. Fusion and model names belong to their owners; no affiliation or endorsement is implied. Feedback from Fusion users is welcome through synthetic examples without private task content or credentials.
+
+Managed installations can set `zuulBuildsetBase` in the view's `links.json` to their Zuul tenant's `/t/<tenant>/buildset/` URL. Recorded buildset IDs then open their native CI records.
