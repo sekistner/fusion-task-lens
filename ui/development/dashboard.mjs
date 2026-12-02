@@ -59,6 +59,25 @@ export function periods(report) {
   return choices;
 }
 
+export function blockedTimeRows(scope) {
+  const blocked = array(scope.stages).find(stage => stage.key === 'blocked');
+  const causes = array(scope.coverage?.holdBreakdown);
+  if (!valid(blocked?.seconds) || !blocked.seconds || !causes.length) return [];
+  const keys = new Set();
+  let total = 0;
+  for (const cause of causes) {
+    if (!cause || typeof cause.label !== 'string' || !cause.label || typeof cause.key !== 'string' ||
+        !cause.key || keys.has(cause.key) || !Number.isSafeInteger(cause.seconds) || cause.seconds < 0 ||
+        !Number.isSafeInteger(cause.cards) || cause.cards < 0) return [];
+    keys.add(cause.key);
+    total += cause.seconds;
+  }
+  if (total !== blocked.seconds) return [];
+  return [...causes].sort((a, b) => b.seconds - a.seconds).map(cause => ({
+    label: cause.label, hours: cause.seconds / 3600, share: 100 * cause.seconds / total, cards: cause.cards
+  }));
+}
+
 function el(tag, text, cls) {
   const node=document.createElement(tag);
   if (cls) node.className=cls;
@@ -178,6 +197,20 @@ function phasePanel(parent,scope) {
     row.append(text,value);list.append(row);
   });
   parent.append(chart,list,el('p','Stages are exclusive within each card. Concurrent cards contribute their own elapsed time.','panel-note'));
+  const causes = blockedTimeRows(scope);
+  if (causes.length) {
+    const section = el('section');
+    section.id = 'hold-breakdown';
+    const title = el('h4', 'Blocked time by cause');
+    title.id = 'hold-breakdown-title';
+    section.setAttribute('aria-labelledby', title.id);
+    section.append(title);
+    table(section, [['Cause'], ['Card-hours','numeric'], ['Share','numeric'], ['Cards','numeric']],
+      causes.map(cause => [cause.label, number(cause.hours), pct(cause.share), number(cause.cards)]),
+      'Causes of blocked card time');
+    section.append(el('p', 'Shares use total blocked time. A card can appear under more than one cause.', 'panel-note'));
+    parent.append(section);
+  }
 }
 function flowPanel(parent,scope) {
   heading(parent,'Daily throughput');
