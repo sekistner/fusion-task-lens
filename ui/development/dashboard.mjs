@@ -257,11 +257,14 @@ function qualityPanel(parent,scope,report,links) {
       parent.append(sample);
     }
   }
-  if (valid(scope.ci?.queueSamples)) {
-    measure(parent,'Median CI queue',preciseDuration(scope.ci.queueP50Seconds));
-    parent.append(el('p',number(scope.ci.queueSamples)+' enqueue observations','method sample-count'));
+  const ci=scope.ci;
+  const startSamples=ci?.firstJobStartSamples??ci?.queueSamples;
+  if (valid(startSamples)) {
+    const p50=Object.hasOwn(ci,'firstJobStartP50Seconds')?ci.firstJobStartP50Seconds:ci.queueP50Seconds;
+    measure(parent,'Median time from CI trigger to first job',preciseDuration(p50));
+    parent.append(el('p',number(startSamples)+' trigger-to-start observations. Later jobs can wait for a runner, a dependency or a semaphore.','method sample-count'));
   }
-  externalTiming(parent,'CI enqueue to finish',scope.ci);
+  externalTiming(parent,'CI trigger to last job end',ci);
   const builds=array(scope.ci?.recentBuildsets);
   if (builds.length) {
     const details=el('details');details.id='recent-ci';
@@ -269,7 +272,7 @@ function qualityPanel(parent,scope,report,links) {
     for (const build of builds) {
       const row=el('div',null,'build-row');
       const name=el('b',build.pipeline||'CI');
-      row.append(name,document.createTextNode(' · '+(build.result||'In progress')+' · '+stamp(build.enqueuedAt)+' UTC'));
+      row.append(name,document.createTextNode(' · '+(build.result||'In progress')+' · Triggered '+stamp(build.triggeredAt??build.enqueuedAt)+' UTC'));
       if (typeof build.uuid==='string') {
         const href=buildsetHref(links?.zuulBuildsetBase,build.uuid);
         const trace=el(href?'a':'small',build.uuid,'secondary');
