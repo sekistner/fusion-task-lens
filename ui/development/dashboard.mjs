@@ -55,10 +55,18 @@ function svg(tag, attrs={}) {
   for(const [k,v] of Object.entries(attrs)) node.setAttribute(k,String(v));
   return node;
 }
-function anchor(id) {
-  if(!cardId(id)) return el('span','—');
+export function cardHref(id, projectId) {
+  if (!cardId(id)) return null;
+  const query=new URLSearchParams();
+  if (typeof projectId==='string' && projectId) query.set('project',projectId);
+  query.set('task',id);
+  return '/?'+query.toString();
+}
+function anchor(id, projectId) {
+  const href=cardHref(id,projectId);
+  if(!href) return el('span','—');
   const a=el('a',id,'link-card');
-  a.href='/?task='+encodeURIComponent(id);
+  a.href=href;
   return a;
 }
 function heading(parent,text,right) {
@@ -144,13 +152,13 @@ function flowPanel(parent,scope) {
   table(detail,[['Day'],...members.map(([,label])=>[label,'numeric'])],daily.map(row=>[stamp(row.date,dayFormat),...members.map(([key])=>number(row[key]))]),'Daily card counts in UTC');
   parent.append(legend,graph,axis,detail);
 }
-function blockersPanel(parent,scope) {
+function blockersPanel(parent,scope,report) {
   const rows=array(scope.blockers);
   if(!rows.length){parent.append(el('p','No waiting cards were listed in this snapshot.','empty'));return;}
   const mapped=rows.map(row=>{
     const why=el('div',null,'reason');why.append(el('span',pretty(row.reason)));
     if(row.since) why.append(el('small','Since '+stamp(row.since)+' UTC','secondary'));
-    return [anchor(row.id),why,anchor(row.blockerId),duration(row.ageSeconds)];
+    return [anchor(row.id,report.projectId),why,anchor(row.blockerId,report.projectId),duration(row.ageSeconds)];
   });
   table(parent,[['Card'],['Observed wait'],['Blocked by'],['Wait age','numeric']],mapped,'Current reported blockers and observed waiting ages');
   if(valid(scope.blocked)&&scope.blocked>rows.length) parent.append(el('p',`Showing ${number(rows.length)} of ${number(scope.blocked)} blocked cards.`,'table-caption'));
@@ -226,7 +234,7 @@ function start() {
     ui('footer-time').textContent='Sampled '+stamp(report.generatedAt)+' UTC';
     const link=ui('report-link');
     link.hidden=!cardId(report.reporter?.cardId);
-    if(!link.hidden)link.href='/?task='+encodeURIComponent(report.reporter.cardId);
+    if(!link.hidden)link.href=cardHref(report.reporter.cardId,report.projectId);
     const scopeRow=ui('scopes');scopeRow.replaceChildren();
     for(const [key,details] of Object.entries(period.scopes)){
       const label=key==='project'?'Project':(details.label||pretty(key));
