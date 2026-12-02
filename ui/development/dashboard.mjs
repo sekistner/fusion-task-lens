@@ -295,6 +295,9 @@ function modelPanel(parent,scope) {
   table(parent,[['Stage'],['Model'],['Sessions','numeric']],rows.map(row=>[pretty(row.stage),row.model??'Unspecified',number(row.sessions)]),'Observed model-session starts by stage');
   parent.append(el('p','Session starts supply the model and stage shown here.','panel-note'));
 }
+function previewCount(rows,total) {
+  return valid(total?.observed)&&total.observed>rows.length?number(rows.length)+' of '+number(total.observed):number(rows.length);
+}
 function coveragePanel(parent,scope,report) {
   const heartbeat=report.reporter||{};
   const health=el('p');health.append(el('b',heartbeat.name||'Reporting agent'));
@@ -330,7 +333,7 @@ function coveragePanel(parent,scope,report) {
   const holds=array(c.holdObservations);
   if (holds.length) {
     const details=el('details');details.id='hold-observations';
-    details.append(el('summary','Repeated hold observations ('+number(holds.length)+')'));
+    details.append(el('summary','Repeated hold observations ('+previewCount(holds,scope.previewCounts?.holdObservations)+')'));
     table(details,[['Card'],['Observed hold'],['Samples','numeric'],['Observed span','numeric']],holds.map(row=>[
       anchor(row.id,report.projectId),pretty(row.reason),number(row.samples),duration(row.observedSpanSeconds)
     ]),'Hold spans between consecutive observations');
@@ -340,7 +343,7 @@ function coveragePanel(parent,scope,report) {
   const hist=array(scope.history);
   if(hist.length){
     const detail=el('details');
-    detail.append(el('summary','Queue snapshots ('+number(hist.length)+')'));
+    detail.append(el('summary','Queue snapshots ('+previewCount(hist,scope.previewCounts?.history)+')'));
     table(detail,[['Sample UTC'],['In progress','numeric'],['Queued','numeric'],['Blocked','numeric'],['Review','numeric']],
       [...hist].reverse().map(v=>[stamp(v.at),number(v.wip),number(v.queued),number(v.blocked),number(v.inReview)]),'Recent reporting-agent queue snapshots');
     parent.append(detail);
