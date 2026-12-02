@@ -1,0 +1,382 @@
+const numberFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const utcFormat = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', timeZone:'UTC'});
+const dayFormat = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', timeZone:'UTC'});
+const stageNames = ['queue', 'planning', 'implementation', 'review', 'blocked', 'other', 'unknown'];
+const valid = n => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+const number = n => valid(n) ? numberFormat.format(n) : '—';
+
+export function duration(seconds) {
+  if (!valid(seconds)) return '—';
+  if (!seconds) return '0m';
+  if (seconds < 60) return '<1m';
+  if (seconds < 3600) return Math.floor(seconds/60) + 'm';
+  if (seconds < 86400) {
+    const mins = Math.floor(seconds % 3600 / 60);
+    return Math.floor(seconds/3600) + 'h' + (mins ? ' ' + mins + 'm' : '');
+  }
+  const days = Math.floor(seconds / 86400), hours = Math.floor(seconds % 86400 / 3600);
+  return days + 'd' + (hours && days < 10 ? ' ' + hours + 'h' : '');
+}
+
+export function preciseDuration(seconds) {
+  if (!valid(seconds)) return '—';
+  const rounded=Math.round(seconds);
+  if (rounded<60) return rounded+'s';
+  if (rounded<3600) return Math.floor(rounded/60)+'m'+(rounded%60?' '+rounded%60+'s':'');
+  return duration(rounded);
+}
+
+export function programmeRecord(record) {
+  return record?.available!==false && typeof record?.revision==='string' &&
+    Number.isInteger(record.completed) && Number.isInteger(record.total) &&
+    record.completed>=0 && record.total>0 && record.completed<=record.total &&
+    /^[a-f0-9]{40}$/i.test(record.revision||'') ? record : null;
+}
+
+const stamp = (value, fmt = utcFormat) => typeof value === 'string' && Number.isFinite(Date.parse(value))
+  ? fmt.format(new Date(value)) : '—';
+const pct = n => valid(n) ? number(n) + '%' : '—';
+const array = v => Array.isArray(v) ? v : [];
+const cardId = v => typeof v === 'string' && /^[A-Z][A-Z0-9]{0,9}-\d+$/.test(v);
+function pretty(value) {
+  const clean = typeof value === 'string' ? value.replace(/[_-]+/g,' ').trim() : '';
+  return clean ? clean[0].toUpperCase()+clean.slice(1) : 'Unspecified';
+}
+
+export function readDocument(payload) {
+  const report = typeof payload?.content === 'string' ? JSON.parse(payload.content) : null;
+  if (report?.schema !== 'development-kpis/v1' || !report.scopes?.project ||
+      !Number.isFinite(Date.parse(report.generatedAt)) || !Number.isFinite(Date.parse(report.windowStart))) {
+    throw Error('The reporting document has an unsupported format.');
+  }
+  return report;
+}
+export function periods(report) {
+  const choices = {week:{label:'Past 7 days',windowStart:report.windowStart,scopes:report.scopes}};
+  if (report.windows?.day?.scopes?.project && Number.isFinite(Date.parse(report.windows.day.windowStart))) {
+    choices.day = {label:'Past 24 hours', ...report.windows.day};
+  }
+  return choices;
+}
+
+function el(tag, text, cls) {
+  const node=document.createElement(tag);
+  if (cls) node.className=cls;
+  if(text!==undefined && text!==null) node.textContent=text;
+  return node;
+}
+function svg(tag, attrs={}) {
+  const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [k,v] of Object.entries(attrs)) node.setAttribute(k,String(v));
+  return node;
+}
+export function cardHref(id, projectId) {
+  if (!cardId(id)) return null;
+  const query=new URLSearchParams();
+  if (typeof projectId==='string' && projectId) query.set('project',projectId);
+  query.set('task',id);
+  return '/?'+query.toString();
+}
+function anchor(id, projectId) {
+  const href=cardHref(id,projectId);
+  if(!href) return el('span','—');
+  const a=el('a',id,'link-card');
+  a.href=href;
+  return a;
+}
+function heading(parent,text,right) {
+  const h=el('div',null,'panel-heading');h.append(el('h3',text));
+  if(right) h.append(el('strong',right));
+  parent.append(h);
+}
+function measure(parent, label, value, note) {
+  const row=el('div',null,'measure');
+  row.append(el('span',label),el('strong',value));parent.append(row);
+  if(note) parent.append(el('p',note,'panel-note'));
+}
+function table(container, headers, rows, caption) {
+  const area=el('div',null,'table-scroll'), t=el('table'), thead=el('thead'), tr=el('tr');
+  const descriptor=el('caption',caption,'sr-only');t.append(descriptor);
+  for(const [label,cls] of headers) {const th=el('th',label,cls);th.scope='col';tr.append(th);}
+  thead.append(tr);t.append(thead);
+  const tbody=el('tbody');
+  for(const row of rows) {
+    const tr=el('tr');
+    row.forEach((value,i)=>{
+      const td=el('td',null,headers[i][1]);
+      if (value instanceof Node) td.append(value); else td.textContent=value;
+      tr.append(td);
+    });
+    tbody.append(tr);
+  }
+  t.append(tbody);area.append(t);container.append(area);
+}
+function summary(parent, stat, label, description) {
+  const tile=el('article',null,'metric');
+  tile.append(el('p',label,'metric-label'),el('strong',stat),el('small',description));parent.append(tile);
+}
+function programmePanel(parent,scope,report) {
+  parent.replaceChildren();
+  const data=scope.programme;
+  parent.hidden=!data;
+  if (!data) return;
+  const title=el('div',null,'programme-title');
+  title.append(el('h2',(scope.label||'Programme')+' development'),el('p','Current protected programme steps','method'));
+  parent.append(title);
+  const record=programmeRecord(data);
+  if (record) {
+    const count=el('div',null,'programme-count');
+    count.append(el('strong',number(record.completed)+' / '+number(record.total)),el('small',number(record.total-record.completed)+' remaining'));
+    const progress=el('progress');
+    progress.max=record.total;progress.value=record.completed;
+    progress.setAttribute('aria-label','Verified programme steps');
+    count.append(progress);parent.append(count);
+  } else {
+    parent.append(el('p','Awaiting protected-source verification.','method'));
+  }
+  const evidence=el('div',null,'programme-evidence');
+  const href=cardHref(data.cardId,report.projectId);
+  if (href) {const link=el('a','Open step audit');link.href=href;evidence.append(link);}
+  if (record) {
+    const source=el('small','Protected '+record.revision.slice(0,8));
+    source.title=record.revision;evidence.append(source);
+    if (record.observedAt) evidence.append(el('small','Verified '+stamp(record.observedAt)+' UTC'));
+  }
+  parent.append(evidence);
+}
+function stageColor(key,i) {
+  const j=stageNames.indexOf(key);return 'stage-'+(j>=0?j:Math.min(i,7));
+}
+function phasePanel(parent,scope) {
+  const stages=array(scope.stages);
+  const denom=stages.reduce((sum,s)=>sum+(valid(s.seconds)?s.seconds:0),0);
+  heading(parent,'Time by stage',denom ? number(denom/3600)+' card-hours' : '');
+  if (!denom) {parent.append(el('p','No measured card-time in this period.','empty'));return;}
+  const chart=svg('svg',{viewBox:'0 0 1000 20',preserveAspectRatio:'none','aria-hidden':'true',class:'phase-bar'});
+  let x=0;
+  stages.forEach((stage,i)=>{if(!valid(stage.seconds)||stage.seconds===0) return;
+    const width=1000*stage.seconds/denom;
+    chart.append(svg('rect',{x,y:0,width,height:20,class:stageColor(stage.key,i)}));x+=width;
+  });
+  const list=el('ul',null,'phase-list');
+  stages.forEach((stage,i)=>{
+    const row=el('li'),text=el('span',null,'phase-label'),swatch=el('i',null,'swatch '+stageColor(stage.key,i));
+    swatch.setAttribute('aria-hidden','true');
+    text.append(swatch,document.createTextNode(stage.label || pretty(stage.key)));
+    const value=el('strong',duration(stage.seconds),'phase-value');
+    const share=pct(valid(stage.seconds)?100*stage.seconds/denom:null);
+    value.append(el('small',share));value.title=number(stage.cards)+' cards';
+    row.append(text,value);list.append(row);
+  });
+  parent.append(chart,list,el('p','Stages are exclusive within each card. Concurrent cards contribute their own elapsed time.','panel-note'));
+}
+function flowPanel(parent,scope) {
+  heading(parent,'Daily throughput');
+  const daily=array(scope.throughput).filter(r=>typeof r.date==='string');
+  if(!daily.length){parent.append(el('p','No daily throughput observations available.','empty'));return;}
+  const series=[['started','Started','stage-3'],['completed','Completed','stage-0'],['integrated','Integrated','stage-4']];
+  const members=series.filter(([key])=>daily.some(x=>valid(x[key])));
+  const max=Math.max(1,...daily.flatMap(x=>members.map(([key])=>valid(x[key])?x[key]:0)));
+  const w=540,h=85,margin=3,groupWidth=w/daily.length;
+  const graph=svg('svg',{class:'trend',viewBox:`0 0 ${w} ${h+4}`,preserveAspectRatio:'none','aria-hidden':'true'});
+  for(const a of [0,.5,1]) graph.append(svg('line',{x1:0,x2:w,y1:2+h*a,y2:2+h*a}));
+  for(const [i,row] of daily.entries()){
+    const barWidth=(groupWidth*.7)/Math.max(1,members.length);
+    for(const [j,[key,,color]] of members.entries()){
+      const n=row[key];if(!valid(n)||!n)continue;
+      const height=(h-margin)*n/max;
+      graph.append(svg('rect',{class:color,x:i*groupWidth+groupWidth*.15+j*barWidth,y:h+2-height,width:Math.max(.5,barWidth-1),height,rx:1}));
+    }
+  }
+  const legend=el('div',null,'legend'); for(const [,label,color] of members) {
+    const item=el('span');item.append(el('i',null,'swatch '+color),document.createTextNode(label));legend.append(item);
+  }
+  const axis=el('div',null,'chart-axis');axis.append(el('span',stamp(daily[0].date,dayFormat)+' UTC'));
+  if(daily.length>1)axis.append(el('span',stamp(daily.at(-1).date,dayFormat)+' UTC'));
+  const detail=el('details');detail.append(el('summary','Daily counts'));
+  table(detail,[['Day'],...members.map(([,label])=>[label,'numeric'])],daily.map(row=>[stamp(row.date,dayFormat),...members.map(([key])=>number(row[key]))]),'Daily card counts in UTC');
+  parent.append(legend,graph,axis,detail);
+}
+function blockersPanel(parent,scope,report) {
+  const rows=array(scope.blockers);
+  if(!rows.length){parent.append(el('p','No waiting cards were listed in this snapshot.','empty'));return;}
+  const mapped=rows.map(row=>{
+    const why=el('div',null,'reason');why.append(el('span',pretty(row.reason)));
+    if(row.since) why.append(el('small','Since '+stamp(row.since)+' UTC','secondary'));
+    return [anchor(row.id,report.projectId),why,anchor(row.blockerId,report.projectId),duration(row.ageSeconds)];
+  });
+  const columns=[['Card'],['Observed wait'],['Blocked by'],['Wait age','numeric']];
+  table(parent,columns,mapped.slice(0,6),'Longest currently reported waits');
+  if (mapped.length>6) {
+    const detail=el('details');
+    detail.append(el('summary','Show '+number(mapped.length-6)+' more recorded waits'));
+    table(detail,columns,mapped.slice(6),'Other recorded waits');
+    parent.append(detail);
+  }
+  if(valid(scope.blocked)&&scope.blocked>rows.length) parent.append(el('p','The reporting agent lists the oldest '+number(rows.length)+' of '+number(scope.blocked)+' blocked cards.','table-caption'));
+}
+function externalTiming(parent,label,data) {
+  if (!data || data.available===false) {measure(parent,label,'Source unavailable');return;}
+  const elapsed=valid(data.p50Seconds)?preciseDuration(data.p50Seconds)+' median':'No timed sample';
+  const tail=valid(data.p90Seconds)?' · '+preciseDuration(data.p90Seconds)+' p90':'';
+  measure(parent,label,elapsed+tail);
+  const facts=[];
+  if(valid(data.samples))facts.push(number(data.samples)+' timed');
+  if(valid(data.passed))facts.push(number(data.passed)+' passed');
+  if(valid(data.failed))facts.push(number(data.failed)+' failed');
+  if(valid(data.unfinished)&&data.unfinished)facts.push(number(data.unfinished)+' unfinished');
+  if(valid(data.delivered))facts.push(number(data.delivered)+' delivered');
+  if(data.complete===false)facts.push('Partial source coverage');
+  if(facts.length)parent.append(el('p',facts.join(' · '),'method sample-count'));
+}
+function qualityPanel(parent,scope,report) {
+  heading(parent,'Review, CI and promotion');
+  measure(parent,'Review queue now',number(scope.inReview));
+  measure(parent,'Retry events',number(scope.retryEvents));
+  measure(parent,'Cards with rework',number(scope.reworkCards));
+  measure(parent,'Integrated in period',number(scope.integrated));
+  measure(parent,'Median / p90 lead time',duration(scope.leadP50Seconds)+' / '+duration(scope.leadP90Seconds));
+  if (valid(scope.leadSamples) && valid(scope.cycleSamples)) {
+    parent.append(el('p',number(scope.leadSamples)+' lead-time samples · '+number(scope.cycleSamples)+' cycle-time samples','method sample-count'));
+  }
+  if (scope.age) {
+    measure(parent,'Current lane age · median / p90',duration(scope.age.p50Seconds)+' / '+duration(scope.age.p90Seconds));
+    if(cardId(scope.age.oldestCardId)){
+      const sample=el('p',null,'method sample-count');
+      sample.append(document.createTextNode(number(scope.age.samples)+' aged cards · oldest '+duration(scope.age.oldestSeconds)+' · '),
+        anchor(scope.age.oldestCardId,report.projectId));
+      parent.append(sample);
+    }
+  }
+  if (valid(scope.ci?.queueSamples)) {
+    measure(parent,'Median CI queue',preciseDuration(scope.ci.queueP50Seconds));
+    parent.append(el('p',number(scope.ci.queueSamples)+' enqueue observations','method sample-count'));
+  }
+  externalTiming(parent,'CI enqueue to finish',scope.ci);
+  externalTiming(parent,'Integration to protected main',scope.promotion);
+  parent.append(el('p','CI and promotion timing are measured separately and can overlap card stages.','panel-note'));
+}
+function reviewPanel(parent,scope) {
+  heading(parent,'Review time by model');
+  const rows=array(scope.reviews);
+  if(!rows.length){parent.append(el('p','No paired workflow review attempts were recorded in this period.','empty'));return;}
+  const labels=[['Stage'],['Observed model'],['Attempts','numeric'],['Median','numeric'],['p90','numeric'],['Approved','numeric'],['Revise','numeric'],['Other / unknown','numeric']];
+  table(parent,labels,rows.map(row=>{
+    const approved=valid(row.approve)&&valid(row.approveWithNotes)?row.approve+row.approveWithNotes:null;
+    const other=valid(row.samples)&&valid(approved)&&valid(row.revise)?Math.max(0,row.samples-approved-row.revise):null;
+    return [pretty(row.stage),row.model||'Unknown',number(row.samples),preciseDuration(row.p50Seconds),
+      preciseDuration(row.p90Seconds),number(approved),number(row.revise),number(other)];
+  }),'Observed workflow review durations and verdicts');
+  parent.append(el('p','Attempts are paired native review events. Approved includes approvals with notes. Other covers failed, skipped or unrecorded verdicts.','panel-note'));
+}
+function modelPanel(parent,scope) {
+  heading(parent,'Observed model sessions');
+  const rows=array(scope.models);
+  if(!rows.length){parent.append(el('p','No attributed model-session starts in this period.','empty'));return;}
+  table(parent,[['Stage'],['Model'],['Sessions','numeric']],rows.map(row=>[pretty(row.stage),row.model??'Unspecified',number(row.sessions)]),'Observed model-session starts by stage');
+  parent.append(el('p','Session starts supply the model and stage shown here.','panel-note'));
+}
+function coveragePanel(parent,scope,report) {
+  const heartbeat=report.reporter||{};
+  const health=el('p');health.append(el('b',heartbeat.name||'Reporting agent'));
+  const signal=[heartbeat.health,valid(report.cadenceSeconds)?'every '+duration(report.cadenceSeconds):null,
+    heartbeat.lastSuccessfulAt?'last success '+stamp(heartbeat.lastSuccessfulAt)+' UTC':null,
+    heartbeat.nextRunAt?'next '+stamp(heartbeat.nextRunAt)+' UTC':null].filter(Boolean);
+  if(signal.length)health.append(document.createTextNode(' · '+signal.join(' · ')));
+  parent.append(health);
+  const c=scope.coverage??{};
+  const p=el('p');p.append(el('b',pct(c.percent)+' attributed'),document.createTextNode(' · '+duration(c.attributedSeconds)+' assigned to a stage · '+duration(c.unknownSeconds)+' unknown.'));
+  parent.append(p,el('p',number(c.cards)+' measured cards · '+number(scope.inventory)+' cards in the current inventory.','method'));
+  for(const source of array(report.sources)){
+    if(typeof source.name!=='string') continue;
+    const line=el('p',null,'method');line.append(el('b',source.name),document.createTextNode(' · '+[source.status,source.detail].filter(v=>typeof v==='string'&&v).join(' · ')));parent.append(line);
+  }
+  const hist=array(scope.history);
+  if(hist.length){
+    const detail=el('details');
+    detail.append(el('summary','Queue snapshots ('+number(hist.length)+')'));
+    table(detail,[['Sample UTC'],['In progress','numeric'],['Queued','numeric'],['Blocked','numeric'],['Review','numeric']],
+      [...hist].reverse().map(v=>[stamp(v.at),number(v.wip),number(v.queued),number(v.blocked),number(v.inReview)]),'Recent reporting-agent queue snapshots');
+    parent.append(detail);
+  }
+}
+
+function start() {
+  const ui=id=>document.getElementById(id);
+  const search=new URLSearchParams(location.search);
+  let currentScope=search.get('scope')||'project';
+  let currentPeriod=search.get('period')==='day'?'day':'week';
+  let report,lastFailure='',busy=false;
+  const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
+  function render(){
+    if(!report)return;
+    const available=periods(report);
+    if(!available[currentPeriod])currentPeriod='week';
+    const period=available[currentPeriod];
+    if(!Object.hasOwn(period.scopes,currentScope))currentScope='project';
+    const scope=period.scopes[currentScope];
+    const query=new URLSearchParams(location.search);query.set('scope',currentScope);query.set('period',currentPeriod);
+    history.replaceState(null,'',location.pathname+'?'+query.toString());
+    const now=Date.now();
+    const stale=now-Date.parse(report.generatedAt)>Math.max(900,3*(valid(report.cadenceSeconds)?report.cadenceSeconds:300))*1000;
+    notice(lastFailure||(stale?'The latest reporting-agent sample is older than its expected cadence. The report below is the last available sample.':''));
+    ui('dashboard').hidden=false;ui('signed-out').hidden=true;
+    ui('subtitle').textContent=(scope.label||pretty(currentScope))+' · '+stamp(period.windowStart,dayFormat)+' – '+stamp(report.generatedAt,dayFormat)+' · Updated '+stamp(report.generatedAt)+' UTC';
+    ui('footer-time').textContent='Sampled '+stamp(report.generatedAt)+' UTC';
+    const link=ui('report-link');
+    link.hidden=!cardId(report.reporter?.cardId);
+    if(!link.hidden)link.href=cardHref(report.reporter.cardId,report.projectId);
+    const scopeRow=ui('scopes');scopeRow.replaceChildren();
+    for(const [key,details] of Object.entries(period.scopes)){
+      const label=key==='project'?'Project':(details.label||pretty(key));
+      const button=el('button',label);button.type='button';button.setAttribute('aria-pressed',String(key===currentScope));
+      button.addEventListener('click',()=>{currentScope=key;render();[...scopeRow.children].find(b=>b.getAttribute('aria-pressed')==='true')?.focus();});
+      scopeRow.append(button);
+    }
+    const select=ui('period');select.replaceChildren();
+    for(const [key,v] of Object.entries(available)){
+      const opt=el('option',v.label);opt.value=key;opt.selected=currentPeriod===key;select.append(opt);
+    }
+    programmePanel(ui('programme'),scope,report);
+    const cards=ui('summary');cards.replaceChildren();
+    summary(cards,number(scope.completed),'Completed',number(scope.started)+' started in period');
+    summary(cards,number(scope.wip),'Work in progress',number(scope.inReview)+' in review now');
+    summary(cards,number(scope.blocked),'Blocked now',number(scope.queued)+' queued now');
+    summary(cards,duration(scope.cycleP50Seconds),'Median cycle time',duration(scope.leadP50Seconds)+' median lead time');
+    ui('timing-note').textContent=period.label+' · UTC';
+    ui('block-note').textContent='Current snapshot · '+stamp(report.generatedAt)+' UTC';
+    for(const [id,fn] of Object.entries({'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
+      const panel=ui(id);panel.replaceChildren();fn(panel,scope,report);
+    }
+  }
+  async function refresh(){
+    if(busy)return;
+    busy=true;const button=ui('refresh');button.disabled=true;button.textContent='Refreshing…';
+    const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),15000);
+    try{
+      // Fusion 0.77's first-party dashboard uses this same-origin local-storage session key.
+      let token;
+      try{token=localStorage.getItem('fn.authToken');}catch{}
+      const headers={Accept:'application/json'};
+      if(token)headers.Authorization='Bearer '+token;
+      const response=await fetch('./report',{headers,credentials:'same-origin',cache:'no-store',redirect:'error',signal:abort.signal});
+      if(response.status===401||response.status===403){
+        report=undefined;ui('dashboard').hidden=true;ui('signed-out').hidden=false;ui('report-link').hidden=true;
+        ui('subtitle').textContent='This report uses your Fusion sign-in.';ui('footer-time').textContent='';notice('');return;
+      }
+      if(!response.ok)throw Error('The reporting document could not be loaded (HTTP '+response.status+').');
+      report=readDocument(await response.json());lastFailure='';render();
+    }catch(error){
+      lastFailure=error?.name==='AbortError'?'The report request timed out.':error.message || 'The report request failed.';
+      if(report){lastFailure+=' Showing the last loaded sample.';render();}
+      else {ui('subtitle').textContent='Awaiting a report from the development reporting agent.';notice(lastFailure);}
+    }finally{clearTimeout(timer);busy=false;button.disabled=false;button.textContent='Refresh';}
+  }
+  ui('refresh').addEventListener('click',refresh);
+  ui('period').addEventListener('change',()=>{currentPeriod=ui('period').value;render();});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+  window.addEventListener('storage',e=>{if(e.key==='fn.authToken')refresh();});
+  setInterval(()=>{if(!document.hidden)refresh();},60000);
+  refresh();
+}
+if(typeof document!=='undefined')start();

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Development performance · Fusion Task Lens</title>
+  <link rel="stylesheet" href="./dashboard.css">
+  <script type="module" src="./dashboard.mjs"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to report</a>
+  <header class="topbar"><nav class="wrap topnav" aria-label="Main navigation">
+    <a class="wordmark" href="/" aria-label="Open Fusion"><span class="lens-icon" aria-hidden="true"></span>Fusion</a>
+    <span class="product">Task Lens</span><a class="board-link" href="/">Open board</a>
+  </nav></header>
+  <main id="main" class="wrap">
+    <div class="page-head"><div><h1>Development performance</h1><p id="subtitle">Loading the reporting agent’s latest sample…</p></div>
+      <div class="head-actions"><a id="report-link" hidden>Reporting card</a><button type="button" id="refresh">Refresh</button></div></div>
+    <div id="notice" role="status" aria-live="polite"></div>
+    <section id="signed-out" class="panel access" hidden>
+      <h2>Sign in to Fusion</h2><p>Open the board and sign in with your existing Fusion session. Then return here and refresh.</p><a class="button-primary" href="/">Open Fusion</a>
+    </section>
+    <div id="dashboard" hidden>
+      <form class="filters" aria-label="Report filters">
+        <fieldset><legend>Scope</legend><div class="segments" id="scopes"></div></fieldset>
+        <label class="period">Period <select id="period" aria-label="Reporting period"></select></label>
+      </form>
+      <section id="programme" class="programme panel" aria-label="Protected programme progress" hidden></section>
+      <section class="summary" id="summary" aria-label="Delivery indicators"></section>
+      <section id="timing" class="section"><div class="section-title"><h2>Where time went</h2><p id="timing-note"></p></div>
+        <div class="timing-grid"><div class="panel" id="phase-panel"></div><div class="panel" id="flow-panel"></div></div>
+      </section>
+      <section class="section"><div class="section-title"><h2>Waiting work</h2><p id="block-note"></p></div>
+        <div class="panel table-panel" id="blockers"></div></section>
+      <section class="section"><div class="section-title"><h2>Delivery checks</h2></div>
+        <div class="checks-grid"><div class="panel" id="quality"></div><div class="panel" id="models"></div></div>
+        <div class="panel reviews" id="reviews"></div></section>
+      <section class="section"><div class="section-title"><h2>Measurement coverage</h2></div>
+        <div class="panel coverage" id="coverage"></div></section>
+    </div>
+    <footer><span>Fusion Task Lens</span><span id="footer-time"></span></footer>
+  </main>
+</body>
+</html>
