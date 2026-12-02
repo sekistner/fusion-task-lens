@@ -10,6 +10,12 @@ A dedicated **Assessment** tab in Fusion. A real assessor explains the task, pro
 
 *Actual disposable Fusion UI with a real assessor result. The engine-disabled banner is intentional: assessment is explicit, and native task execution is disabled.*
 
+## Development performance
+
+Task Lens also provides a read-only development dashboard. A scheduled reporting agent supplies the current snapshot and measured history in the `development-kpis/v1` document format. The dashboard compares project and programme scope, presents measured card time by stage, and links waits and report provenance to Fusion cards.
+
+For a managed Fusion installation, serve the contents of [ui/development](ui/development/) under `/development/` on the existing authenticated Fusion origin. Expose `GET /development/report` as a read-only proxy to the operator-selected native task document. The dashboard uses the dashboard's existing login session. Project data and credentials stay in the installation. The included Kustomization produces the static-asset ConfigMap for a Kubernetes deployment.
+
 ## What improves the Fusion workflow
 
 - **A useful check before work starts.** The assessor identifies independently verifiable outcomes, uncertainty, an acceptance check and anticipated pitfalls. Large or uncertain tasks can prompt a split or discovery suggestion.

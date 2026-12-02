@@ -9,7 +9,7 @@
     }
   },
   "scripts": {
-    "test": "node --test policy.test.mjs local/*.test.mjs live/assessor.test.mjs",
+    "test": "node --test ui/*.test.mjs policy.test.mjs local/*.test.mjs live/assessor.test.mjs",
     "demo": "node examples/scenarios.mjs"
   },
   "description": "Manual assessment, bounded source discovery and evidence-based reassessment in Fusion.",
