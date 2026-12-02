@@ -1,10 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration } from './development/dashboard.mjs';
+import { buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
 
 const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
 const sample={schema:'development-kpis/v1',generatedAt,windowStart,scopes};
+
+test('show measured hold causes in descending order only when they account for the selected blocked stage', () => {
+  const external = {key:'external', label:'External dependency', seconds:1800, cards:1};
+  const parked = {key:'parked', label:'Engine or operator pause', seconds:5400, cards:2};
+  const stage = {key:'blocked', seconds:7200};
+  const scope = {stages:[stage], coverage:{holdBreakdown:[external, parked]}};
+  const rows = blockedTimeRows(scope);
+  assert.deepEqual(rows.map(row => [row.label, row.hours, row.share, row.cards]), [
+    [parked.label, 1.5, 75, 2], [external.label, 0.5, 25, 1]
+  ]);
+  assert.deepEqual(scope.coverage.holdBreakdown, [external, parked]);
+  assert.deepEqual(blockedTimeRows({stages:[stage]}), []);
+  assert.deepEqual(blockedTimeRows({...scope, stages:[{...stage, seconds:0}]}), []);
+  assert.deepEqual(blockedTimeRows({...scope, coverage:{holdBreakdown:[parked]}}), []);
+  assert.deepEqual(blockedTimeRows({...scope, coverage:{holdBreakdown:[external, {...parked, key:external.key}]}}), []);
+  assert.deepEqual(blockedTimeRows({...scope, coverage:{holdBreakdown:[external, {...parked, cards:null}]}}), []);
+});
 
 test('read the authenticated document and reject malformed or other report shapes',()=>{
   assert.deepEqual(readDocument({content:JSON.stringify(sample)}),sample);
