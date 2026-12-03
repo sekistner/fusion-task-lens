@@ -161,3 +161,19 @@ test('waiting candidates have a source and queue identity before a buildset exis
   assert.deepEqual(waitingReleasesFor({available:true,checks:[]},'project'),[]);
   assert.equal(waitingReleasesFor({...queue,waitingCandidates:[{...candidate,queueId:'invalid'}]},'project'),null);
 });
+
+test('protected image run links use the configured workflow origin and an exact positive run number',async()=>{
+  const { publisherRunHref }=await import('./development/dashboard.mjs');
+  const base='https://forge.example/acme/project/actions?workflow=image.yml';
+  assert.equal(publisherRunHref(base,12),'https://forge.example/acme/project/actions/runs/12');
+  for(const id of [null,0,-1,'12','../12',Infinity]) assert.equal(publisherRunHref(base,id),null);
+  for(const invalid of ['https://other.invalid/repo/commits','https://user@forge.example/org/repo/actions','javascript:alert(1)']) assert.equal(publisherRunHref(invalid,12),null);
+});
+
+test('partial or malformed publisher samples cannot disrupt other dashboard panels',async()=>{
+  const { publisherRuns }=await import('./development/dashboard.mjs');
+  const row={number:8,source:'c'.repeat(40),state:'waiting',createdAt:generatedAt,attempts:[]};
+  const valid={available:true,observedAt:generatedAt,runs:[row]};
+  assert.deepEqual(publisherRuns(valid),[row]);
+  for(const sample of [undefined,{...valid,available:false},{...valid,runs:[null]},{...valid,runs:[{...row,source:'unknown'}]},{...valid,runs:[{...row,attempts:[null]}]}]) assert.equal(publisherRuns(sample),null);
+});
