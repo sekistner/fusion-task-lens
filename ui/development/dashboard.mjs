@@ -179,6 +179,49 @@ function summary(parent, stat, label, description) {
   const tile=el('article',null,'metric');
   tile.append(el('p',label,'metric-label'),el('strong',stat),el('small',description));parent.append(tile);
 }
+export function cutoutDisplay(row) {
+  const latest=row.latest;
+  let selection='Selection unobserved';
+  if (!latest) selection='Schedule unavailable';
+  else if (latest.state==='selected' && Number.isSafeInteger(latest.selected) && latest.selected>=0) selection=number(latest.selected)+' selected';
+  else if (latest.state==='skipped') selection='Skipped · lock held';
+  else if (latest.state==='ambiguous') selection='Multiple selection records';
+  const last=row.lastPublished;
+  if (row.publicationState==='matched' && Number.isSafeInteger(last?.count) && last.count>0 && Number.isFinite(Date.parse(last.at))) {
+    return {selection,publication:number(last.count)+' published',publicationAt:last.at};
+  }
+  return {selection,publication:row.publicationState==='none-observed'?'None observed in window':'Awaiting confirmation',publicationAt:null};
+}
+
+function cutoutPanel(parent, report, scope) {
+  parent.replaceChildren();
+  const source=report.productionCutouts;
+  parent.hidden=scope!=='assay' || !source;
+  if (parent.hidden) return;
+  const top=el('div',null,'release-head');
+  top.append(el('h2','Production cutouts'));
+  if (Number.isFinite(Date.parse(source.observedAt))) top.append(el('small','Observed '+stamp(source.observedAt)+' UTC','method'));
+  parent.append(top);
+  if (source.available!==true || !Array.isArray(source.lanes) || !source.lanes.length) {
+    parent.append(el('p','Production telemetry was unavailable at this sample.','empty'));
+    return;
+  }
+  const grid=el('div',null,'cutout-grid');
+  for (const row of source.lanes) {
+    const item=el('article',null,'cutout-lane'), display=cutoutDisplay(row);
+    item.append(el('h3',row.label));
+    item.append(el('strong',display.publication));
+    if (display.publicationAt) item.append(el('small',stamp(display.publicationAt)+' UTC batch','method'));
+    const label=row.latest && Number.isFinite(Date.parse(row.latest.at)) ? 'Scheduled '+stamp(row.latest.at)+' UTC' : 'Latest schedule';
+    item.append(el('div',label,'method'),el('span',display.selection));
+    grid.append(item);
+  }
+  parent.append(grid);
+  const details=el('p','Latest positive job in '+number(source.lookbackHours)+' hours. Selection and publication must match the same production pod.','panel-note');
+  if (cardId(source.verificationCard)) details.append(document.createTextNode(' Verified image receipts on '),anchor(source.verificationCard,report.projectId),document.createTextNode('.'));
+  parent.append(details);
+}
+
 function releaseQueuePanel(parent, report, scope, links) {
   parent.replaceChildren();
   const queue=report.liveReleaseQueue;
@@ -544,6 +587,7 @@ function start() {
     }
     programmePanel(ui('programme'),scope,report);
     releaseQueuePanel(ui('release-queue'),report,currentScope,links);
+    cutoutPanel(ui('cutouts'),report,currentScope);
     const cards=ui('summary');cards.replaceChildren();
     summary(cards,number(scope.completed),'Completed',number(scope.started)+' started in period');
     summary(cards,number(scope.wip),'Work in progress',number(scope.inReview)+' in review now');

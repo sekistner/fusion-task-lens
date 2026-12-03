@@ -6,6 +6,17 @@ const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
 const sample={schema:'development-kpis/v1',generatedAt,windowStart,scopes};
 
+test('scheduled empty selections, unavailable events and actual publications stay distinct',async () => {
+  const { cutoutDisplay }=await import('./development/dashboard.mjs');
+  const positive={at:generatedAt,count:11};
+  assert.deepEqual(cutoutDisplay({latest:{state:'selected',selected:0},lastPublished:positive,publicationState:'matched'}),
+    {selection:'0 selected',publication:'11 published',publicationAt:generatedAt});
+  assert.equal(cutoutDisplay({latest:{state:'skipped'},publicationState:'none-observed'}).selection,'Skipped · lock held');
+  assert.equal(cutoutDisplay({latest:{state:'unobserved'},publicationState:'unconfirmed'}).publication,'Awaiting confirmation');
+  assert.equal(cutoutDisplay({latest:null,publicationState:'none-observed'}).selection,'Schedule unavailable');
+  assert.equal(cutoutDisplay({latest:{state:'ambiguous'},publicationState:'matched',lastPublished:{at:generatedAt,count:-1}}).publication,'Awaiting confirmation');
+});
+
 test('active release checks use scoped sources and disjoint job counts',async () => {
   const { releaseChecksFor } = await import('./development/dashboard.mjs');
   const release={uuid:'e'.repeat(32),source:'b'.repeat(40),enqueuedAt:generatedAt,total:6,passed:1,failed:1,
