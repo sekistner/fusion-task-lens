@@ -252,6 +252,78 @@ function workflowHref(base) {
     return url.href;
   } catch {return null;}
 }
+function external(label,href) {
+  const node=el(href?'a':'span',label);
+  if (href) {node.href=href;node.target='_blank';node.rel='noopener noreferrer';}
+  return node;
+}
+export function publisherRunHref(base, id) {
+  const workflow=workflowHref(base);
+  if (!workflow || !Number.isSafeInteger(id) || id<1) return null;
+  const url=new URL(workflow);
+  url.search='';
+  url.pathname+='/runs/'+id;
+  return url.href;
+}
+export function publisherRuns(data) {
+  const states=['success','failure','cancelled','skipped','waiting','blocked','running'];
+  if (data?.available!==true || !Number.isFinite(Date.parse(data.observedAt)) || !Array.isArray(data.runs)) return null;
+  for (const run of data.runs) {
+    if (!run || !Number.isSafeInteger(run.number) || run.number<1 || !/^[a-f0-9]{40}$/.test(run.source || '') ||
+        !states.includes(run.state) || !Number.isFinite(Date.parse(run.createdAt)) ||
+        !Array.isArray(run.attempts) || run.attempts.some(a=>!a || !Number.isSafeInteger(a.id) || a.id<1 ||
+          typeof a.job!=='string' || !states.includes(a.state))) return null;
+  }
+  return data.runs;
+}
+function publisherPanel(parent,report,scope,links) {
+  parent.replaceChildren();
+  const data=report.protectedPublisher;
+  parent.hidden=!array(data?.scopes).includes(scope);
+  if (parent.hidden) return;
+  const title=el('div',null,'release-head');
+  title.append(el('h2','Protected image publication'));
+  if (data.observedAt) title.append(el('small','Measured '+stamp(data.observedAt)+' UTC','method'));
+  parent.append(title);
+  const runs=publisherRuns(data);
+  if (!runs) {
+    parent.append(el('p','Current publisher evidence is unavailable.','empty'));
+    return;
+  }
+  if (!runs.length) { parent.append(el('p','No matching protected workflow runs were observed.','empty')); return; }
+  const stateLabel={success:'succeeded',failure:'failed',blocked:'blocked',waiting:'waiting',running:'running',cancelled:'cancelled',skipped:'skipped'};
+  for (const run of runs) {
+    const entry=el('article',null,'release-entry');
+    const heading=el('div',null,'release-identity');
+    heading.append(external('Run #'+run.number,publisherRunHref(links?.imageWorkflowUrl,run.number)),
+      el('strong','Workflow '+stateLabel[run.state]),
+      external(run.source.slice(0,8),deploymentSourceHref(links?.protectedCommitBase,run.source)));
+    entry.append(heading,el('div','Created '+stamp(run.createdAt)+' UTC'+(run.endedAt?' · Finished '+stamp(run.endedAt)+' UTC':''),'method'));
+    const totals=el('div',null,'release-states');
+    const add=(name,value)=>{const item=el('span');item.append(el('strong',preciseDuration(value)),document.createTextNode(' '+name));totals.append(item);};
+    add('elapsed',run.elapsedSeconds);
+    if (run.historyComplete===true) {
+      if (valid(run.awaitingFirstSeconds)) add('awaiting first worker',run.awaitingFirstSeconds);
+      else add('before first worker',run.firstWorkerSeconds);
+      if (valid(run.fromFirstWorkerSeconds)) add(run.endedAt?'from first worker to workflow finish':'since first worker started',run.fromFirstWorkerSeconds);
+    }
+    entry.append(totals);
+    if (run.historyComplete!==true) entry.append(el('p','Attempt history is incomplete for this run.','method'));
+    const attempts=array(run.attempts);
+    if (attempts.length) {
+      const details=el('details',null,'publisher-attempts');
+      const repeated=number(run.retryAttempts)+' repeat '+(run.retryAttempts===1?'attempt':'attempts');
+      details.append(el('summary',number(attempts.length)+' observed attempts · '+number(run.failedAttempts)+' failed · '+repeated));
+      const clock=value=>Number.isFinite(Date.parse(value))?new Date(value).toISOString().slice(11,19):'—';
+      table(details,[['Job / task'],['Outcome'],['Started UTC']],
+        attempts.map(a=>[a.job+' · #'+a.id,pretty(a.state),clock(a.startedAt)]),'Original publisher attempts');
+      entry.append(details);
+    }
+    parent.append(entry);
+  }
+  parent.append(el('p','Time after the first worker includes execution and later waits. Exact worker stop times are unavailable from this source. Repeats count additional task IDs under the same job name.','panel-note'));
+}
+
 function deploymentPanel(parent,report,scope,links) {
   parent.replaceChildren();
   const data=report.productionDeployment;
@@ -272,11 +344,6 @@ function deploymentPanel(parent,report,scope,links) {
     summary.append(el('code',image.tag),document.createTextNode(' · '+number(image.readyPods)+' ready'));
     details.append(summary,el('code',image.digest));
     parent.append(details);
-  }
-  function external(label,href) {
-    const node=el(href?'a':'span',label);
-    if (href) {node.href=href;node.target='_blank';node.rel='noopener noreferrer';}
-    return node;
   }
   const comparison=data.comparison;
   if (data.complete!==true || data.stable!==true || typeof comparison?.directoryMatches!=='boolean') {
@@ -772,6 +839,7 @@ function start() {
     }
     programmePanel(ui('programme'),scope,report);
     releaseQueuePanel(ui('release-queue'),report,currentScope,links);
+    publisherPanel(ui('publisher'),report,currentScope,links);
     deploymentPanel(ui('production'),report,currentScope,links);
     cutoutPanel(ui('cutouts'),report,currentScope);
     const cards=ui('summary');cards.replaceChildren();
