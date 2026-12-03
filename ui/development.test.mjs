@@ -177,3 +177,64 @@ test('partial or malformed publisher samples cannot disrupt other dashboard pane
   assert.deepEqual(publisherRuns(valid),[row]);
   for(const sample of [undefined,{...valid,available:false},{...valid,runs:[null]},{...valid,runs:[{...row,source:'unknown'}]},{...valid,runs:[{...row,attempts:[null]}]}]) assert.equal(publisherRuns(sample),null);
 });
+
+test('the first check follows the selected programme and never double-counts release and branch jobs', async () => {
+  const { currentBottleneck }=await import('./development/dashboard.mjs');
+  const scope={blocked:0,diagnostics:{waitReasons:{},liveCi:{semaphore:0,dependencies:0,nodes:0,paused:0,other:0}}};
+  const check={uuid:'e'.repeat(32),source:'b'.repeat(40),enqueuedAt:generatedAt,total:6,passed:1,failed:1,
+    otherFinished:0,running:1,waitingForSlots:2,waitingForDependencies:1,waitingForOther:0,cards:[{id:'CC-91',scope:'assay'}]};
+  const queue={available:true,slots:{inUse:6,max:6},checks:[check]};
+  assert.equal(currentBottleneck(scope,queue,'assay').buildset,check.uuid);
+  assert.equal(currentBottleneck(scope,queue,'zamler').tone,'quiet');
+  const busy={...scope,diagnostics:{...scope.diagnostics,liveCi:{...scope.diagnostics.liveCi,semaphore:3,semaphores:[{name:'shared',jobs:3}]}}};
+  const waiting={...queue,checks:[{...check,failed:0,passed:2}]};
+  const finding=currentBottleneck(busy,waiting,'assay');
+  assert.match(finding.evidence,/3 jobs.*programme card branches.*shared/);
+  assert.match(currentBottleneck(scope,waiting,'assay').evidence,/2 jobs in linked release checks/);
+  assert.equal(currentBottleneck(scope,{...queue,partial:true},'zamler').tone,'observe');
+  assert.equal(currentBottleneck(scope,null,'zamler').tone,'observe');
+  const held={blocked:4,diagnostics:{waitReasons:{'Token limit':1,Dependency:3}}};
+  assert.match(currentBottleneck(held,null,'assay').evidence,/3 cards.*Dependency/);
+});
+
+test('period findings distinguish repeated failures, an isolated run, host pressure and insufficient data', async () => {
+  const {periodBottleneck}=await import('./development/dashboard.mjs');
+  const ci={available:true,samples:12,failed:12,recentBuildsets:[{available:true,result:'FAILURE',votingFailures:['compile']}]};
+  assert.match(periodBottleneck({ci}).title,/12 of 12/);
+  assert.match(periodBottleneck({ci}).evidence,/compile/);
+  assert.match(periodBottleneck({ci:{...ci,failed:1,samples:1}}).evidence,/only timed CI run/);
+  const scope={ci:{available:false},diagnostics:{pressure:{available:true,activeBins:10,readings:{
+    controllerCpu:{value:95,samples:10},cpuWait:{value:20,samples:10},
+    memoryAvailable:{value:8,samples:10},memoryWait:{value:8,samples:10}}}}};
+  assert.match(periodBottleneck(scope).title,/memory pressure/);
+  scope.diagnostics.pressure.readings.memoryWait.samples=1;
+  assert.match(periodBottleneck(scope).title,/CPU pressure/);
+  scope.diagnostics.pressure.readings.cpuWait.samples=1;
+  assert.match(periodBottleneck(scope).title,/No clear bottleneck/);
+  scope.diagnostics.pressure.readings.ioWait={value:18,samples:9};
+  scope.diagnostics.pressure.readings.diskQueue={value:8,samples:9};
+  assert.match(periodBottleneck(scope).title,/disk pressure/);
+  assert.equal(periodBottleneck({diagnostics:{usage:{task:{outputPerSecond:1}}}}).target,'details');
+  assert.equal(periodBottleneck({ci:{...ci,failed:0,pairedSamples:4,pairedFirstStartP50Seconds:300,afterFirstStartP50Seconds:20}}).title,'CI spent longer waiting to start');
+  assert.equal(periodBottleneck({stages:[{key:'blocked',seconds:80},{key:'unknown',seconds:20}]}).target,'timing');
+});
+
+test('Grafana drill-downs accept dashboard and host selection from installation links',async()=>{
+  const {grafanaHref}=await import('./development/dashboard.mjs');
+  const url='https://grafana.example.test/d/abc/host?var-cluster=&var-instance=test-node:9100';
+  assert.equal(grafanaHref(url),url);
+  for(const bad of ['http://grafana.example.test/d/abc/host','https://user@host/d/abc/host',
+    'https://host/d/abc/host?redirect=elsewhere','https://host/api/health',null])assert.equal(grafanaHref(bad),null);
+});
+
+test('first-worker waits require complete publisher history linked to the selected scope', async()=>{
+  const {currentBottleneck}=await import('./development/dashboard.mjs');
+  const scope={blocked:0,diagnostics:{waitReasons:{},liveCi:{semaphore:0,dependencies:0,nodes:0,paused:0,other:0}}};
+  const queue={available:true,checks:[]};
+  const run={number:1,source:'a'.repeat(40),state:'waiting',createdAt:windowStart,endedAt:null,
+    historyComplete:true,attempts:[],awaitingFirstSeconds:120};
+  const publisher={available:true,scopes:['assay'],observedAt:generatedAt,runs:[run]};
+  assert.equal(currentBottleneck(scope,queue,'assay',publisher).target,'publisher');
+  assert.equal(currentBottleneck(scope,queue,'zamler',publisher).tone,'quiet');
+  assert.notEqual(currentBottleneck(scope,queue,'assay',{...publisher,runs:[{...run,historyComplete:false}]}).target,'publisher');
+});
