@@ -6,6 +6,18 @@ const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
 const sample={schema:'development-kpis/v1',generatedAt,windowStart,scopes};
 
+test('active release checks use scoped sources and disjoint job counts',async () => {
+  const { releaseChecksFor } = await import('./development/dashboard.mjs');
+  const release={uuid:'e'.repeat(32),source:'b'.repeat(40),enqueuedAt:generatedAt,total:6,passed:1,failed:1,
+    otherFinished:0,running:1,waitingForSlots:2,waitingForDependencies:1,waitingForOther:0,cards:[{id:'CC-91',scope:'assay'}]};
+  const queue={available:true,checks:[release]};
+  assert.deepEqual(releaseChecksFor(queue,'assay'),[release]);
+  assert.deepEqual(releaseChecksFor(queue,'project'),[release]);
+  assert.deepEqual(releaseChecksFor(queue,'zamler'),[]);
+  assert.equal(releaseChecksFor({available:false},'assay'),null);
+  assert.equal(releaseChecksFor({available:true,checks:[{...release,total:5}]},'project'),null);
+});
+
 test('read a private report over the network and remove only its earlier Cache Storage entry', async t => {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
