@@ -116,4 +116,8 @@ details{margin-top:.7rem}summary{cursor:pointer;color:var(--accent);font-size:.8
 }
 
 .limit-cell small{display:block;color:var(--muted);font-size:.8rem;margin-top:.25rem}.limit-cell{overflow-wrap:anywhere;min-width:7rem}
+.project-scheduling{padding:.85rem 1.25rem;margin-bottom:1rem}
+.project-scheduling>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:.2rem 1rem}
+.project-scheduling h2{font-size:1.04rem;letter-spacing:normal}
+.project-scheduling p{margin:.25rem 0 0}
 #limit-panel .panel-heading{margin-top:1.2rem}
