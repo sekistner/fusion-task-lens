@@ -92,6 +92,53 @@ export function admissionLabel(state) {
   return 'Scheduling enabled';
 }
 
+const comparisonKey='development-ci-comparison-v1';
+const comparisonNumber=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
+const comparisonClock=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',timeZone:'UTC'});
+const shortLabel=value=>typeof value==='string' && value.trim().length>0 && value.length<=160;
+const comparisonTime=value=>typeof value==='string' && /(?:Z|\+00:00)$/.test(value) && Number.isFinite(Date.parse(value));
+
+function comparisonRunIdentity(value) {
+  if (typeof value!=='string') return null;
+  try {const url=new URL(value);return url.origin+url.pathname;} catch {return value;}
+}
+
+export async function fetchCiComparison(projectId,card,author,token,signal) {
+  if (!shortLabel(projectId) || !cardId(card) || !shortLabel(author)) throw Error('Comparison source unavailable');
+  const query=new URLSearchParams({projectId});
+  const response=await readFusion('/api/tasks/'+card+'/documents/'+comparisonKey+'?'+query,token,signal);
+  if (!response.ok) throw Error('Comparison unavailable');
+  const doc=await response.json();
+  if (doc?.taskId!==card || doc.key!==comparisonKey || doc.author!==author || !comparisonTime(doc.updatedAt) || !Number.isSafeInteger(doc.revision) ||
+      doc.revision<1 || typeof doc.content!=='string' || doc.content.length>16384) throw Error('Unexpected comparison source');
+  const bytes=new TextEncoder().encode(doc.content);
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  const hex=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  if (doc.contentHash!=='sha256:'+hex) throw Error('Comparison content changed');
+  const record=JSON.parse(doc.content);
+  const measured=Date.parse(record?.measuredAt);
+  const runOk=run=>shortLabel(run?.label) && typeof run.source==='string' && /^[a-f0-9]{40}$/.test(run.source) && comparisonTime(run.startedAt) &&
+    Date.parse(run.startedAt)<=measured && valid(run.runSeconds) && run.runSeconds>0 &&
+    Date.parse(run.startedAt)+run.runSeconds*1000<=measured+1000 &&
+    (run.queueSeconds===null || valid(run.queueSeconds)) && (run.url===null || typeof run.url==='string');
+  const cases=record?.cases;
+  if (record?.schema!=='development-ci-comparison/v1' || record.projectId!==projectId || !shortLabel(record.label) ||
+      !comparisonTime(record.measuredAt) || measured>Date.parse(doc.updatedAt)+1000 || !runOk(record.baseline) || !runOk(record.candidate) || !cases ||
+      ![cases.baseline,cases.candidate,cases.matched].every(n=>Number.isSafeInteger(n) && n>=0) ||
+      cases.matched>Math.min(cases.baseline,cases.candidate) || typeof cases.sameOutcomes!=='boolean' ||
+      typeof cases.sameSkipReasons!=='boolean' || ![cases.baselineSha256,cases.candidateSha256].every(s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s))) {
+    throw Error('Incomplete comparison');
+  }
+  if (record.baseline.url!==null && comparisonRunIdentity(record.baseline.url)===comparisonRunIdentity(record.candidate.url)) {
+    throw Error('Duplicate comparison run');
+  }
+  const comparable=cases.matched>0 && cases.matched===cases.baseline && cases.matched===cases.candidate &&
+    cases.sameOutcomes && cases.sameSkipReasons && cases.baselineSha256===cases.candidateSha256;
+  const reductionSeconds=comparable ? record.baseline.runSeconds-record.candidate.runSeconds : null;
+  return {...record,author,revision:doc.revision,contentHash:doc.contentHash,checkedAt:new Date().toISOString(),
+    comparable,reductionSeconds,reductionPercent:comparable ? 100*reductionSeconds/record.baseline.runSeconds : null};
+}
+
 async function forgetEntry(url, options, storage) {
   if (!storage) return;
   await Promise.all((await storage.keys()).map(async name => {
@@ -178,6 +225,17 @@ function zuulBuildsetBase(base) {
 export function buildsetHref(base,id) {
   const url=zuulBuildsetBase(base);
   return url && typeof id==='string' && /^[a-f0-9]{32}$/i.test(id) ? new URL(id,url).href : null;
+}
+export function comparisonRunHref(base,value) {
+  const tenant=zuulBuildsetBase(base);
+  if (!tenant || typeof value!=='string') return null;
+  try {
+    const url=new URL(value);
+    const id=url.pathname.split('/').pop();
+    if (!/^[a-f0-9]{32}$/.test(id)) return null;
+    const expected=new URL('../build/'+id,tenant);
+    return url.href===expected.href ? expected.href : null;
+  } catch {return null;}
 }
 function anchor(id, projectId) {
   const href=cardHref(id,projectId);
@@ -282,6 +340,49 @@ function external(label,href) {
   const node=el(href?'a':'span',label);
   if (href) {node.href=href;node.target='_blank';node.rel='noopener noreferrer';}
   return node;
+}
+function comparisonPanel(parent,comparison,report,links) {
+  parent.replaceChildren();
+  parent.hidden=!shortLabel(links?.ciComparisonAuthor) || comparison===undefined;
+  if (parent.hidden) return;
+  const head=el('div',null,'release-head');
+  head.append(el('h2','Measured CI comparison'));
+  parent.append(head);
+  if (!comparison) {
+    parent.append(el('p','The original reporting document is unavailable.','method'));
+    return;
+  }
+  const {cases,comparable,reductionSeconds,reductionPercent}=comparison;
+  if (comparable) {
+    const delta=comparisonNumber.format(Math.abs(reductionSeconds));
+    const percent=comparisonNumber.format(Math.abs(reductionPercent));
+    const headline=reductionSeconds===0 ? 'Equal execution time' :
+      'Execution · '+delta+' s '+(reductionSeconds>0?'shorter':'longer')+' ('+percent+'%)';
+    head.append(el('strong',headline));
+  }
+  parent.append(el('p',comparison.label+' · Project measurement · '+stamp(comparison.measuredAt,comparisonClock)+' UTC','method'));
+  const runs=el('div',null,'availability-grid');
+  for (const [role,run] of [['Baseline',comparison.baseline],['Comparison',comparison.candidate]]) {
+    const group=el('div');group.append(el('h3',role+' · '+run.label));
+    group.append(el('strong',comparisonNumber.format(run.runSeconds)+' s execution','availability-value'));
+    group.append(el('p','Event to job start · '+(valid(run.queueSeconds)?comparisonNumber.format(run.queueSeconds)+' s':'Unmeasured'),'method'));
+    const info=el('p',null,'method');
+    info.append(document.createTextNode('Started '+stamp(run.startedAt,comparisonClock)+' UTC · '),
+      external(run.source.slice(0,12),deploymentSourceHref(links.protectedCommitBase,run.source)));
+    const href=comparisonRunHref(links.zuulBuildsetBase,run.url);
+    if (href) info.append(document.createTextNode(' · '),external('Original run',href));
+    group.append(info);runs.append(group);
+  }
+  parent.append(runs,el('p',comparable ? number(cases.matched)+' canonical cases matched, including every outcome and skip reason.' :
+    number(cases.matched)+' matching cases. Equivalent case results and skip reasons have not been verified.','method'));
+  const detail=el('details');detail.append(el('summary','Measurement source'));
+  const source=el('p',null,'method');
+  source.append(document.createTextNode('Recorded by '+comparison.author+' on '),anchor(report.reporter.cardId,report.projectId),
+    document.createTextNode(' · Revision '+comparison.revision+' · Document checked '+stamp(comparison.checkedAt,comparisonClock)+' UTC'));
+  detail.append(source,el('p','Document '+comparison.contentHash,'method comparison-digest'),
+    el('p','Baseline cases SHA-256 '+cases.baselineSha256,'method comparison-digest'),
+    el('p','Comparison cases SHA-256 '+cases.candidateSha256,'method comparison-digest'));
+  parent.append(detail);
 }
 export function publisherRunHref(base, id) {
   const workflow=workflowHref(base);
@@ -1158,7 +1259,8 @@ function start() {
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
   let report,links={},linksSample=null,lastFailure='',busy=false,sessionVersion=0,admissionVersion=0;
-  let requestedSection=['#project-scheduling','#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme','#availability','#publisher','#card-limits'].includes(location.hash)?location.hash.slice(1):null;
+  let comparison,comparisonVersion=0;
+  let requestedSection=['#project-scheduling','#ci-comparison','#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme','#availability','#publisher','#card-limits'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   async function checkAdmission(projectId,token) {
     const version=++admissionVersion;
@@ -1169,8 +1271,23 @@ function start() {
     ui('admission-label').classList.toggle('finding-stale',Boolean(state?.enginePaused || state?.globalPause));
     ui('admission-time').textContent=state?'Executor checked '+stamp(state.checkedAt)+' UTC':'Live executor check unavailable';
   }
+  async function checkComparison(token) {
+    const author=links?.ciComparisonAuthor, projectId=report?.projectId, card=report?.reporter?.cardId;
+    if (!shortLabel(author) || !shortLabel(projectId) || !cardId(card)) return;
+    const version=++comparisonVersion;
+    let value=null;
+    try {value=await fetchCiComparison(projectId,card,author,token,AbortSignal.timeout(6000));} catch {}
+    if (version!==comparisonVersion || report?.projectId!==projectId || report?.reporter?.cardId!==card || links?.ciComparisonAuthor!==author) return;
+    comparison=value;comparisonPanel(ui('ci-comparison'),comparison,report,links);
+    if (requestedSection==='ci-comparison') {
+      requestedSection=null;
+      requestAnimationFrame(()=>ui('ci-comparison').scrollIntoView({block:'start'}));
+    }
+  }
   function clearAdmission() {
     admissionVersion++;
+    comparisonVersion++;comparison=undefined;
+    ui('ci-comparison').replaceChildren();ui('ci-comparison').hidden=true;
     ui('admission-label').textContent='Checking scheduling…';
     ui('admission-label').classList.remove('finding-stale');
     ui('admission-time').textContent='';
@@ -1208,6 +1325,7 @@ function start() {
     bottleneckSummary(ui('bottleneck-summary'),scope,report,currentScope,period,links,stale);
     availabilityPanel(ui('availability'),report,links);
     programmePanel(ui('programme'),scope,report);
+    comparisonPanel(ui('ci-comparison'),comparison,report,links);
     releaseQueuePanel(ui('release-queue'),report,currentScope,links);
     publisherPanel(ui('publisher'),report,currentScope,links);
     deploymentPanel(ui('production'),report,currentScope,links);
@@ -1239,20 +1357,26 @@ function start() {
       const response=await fetchReport(token,abort.signal);
       if(session!==sessionVersion)return;
       if(response.status===401||response.status===403){
-        report=undefined;clearAdmission();ui('dashboard').hidden=true;ui('signed-out').hidden=false;ui('report-link').hidden=true;
+        linksSample=null;report=undefined;clearAdmission();ui('dashboard').hidden=true;ui('signed-out').hidden=false;ui('report-link').hidden=true;
         ui('subtitle').textContent='This report uses your Fusion sign-in.';ui('footer-time').textContent='';notice('');return;
       }
       if(!response.ok)throw Error('The reporting document could not be loaded (HTTP '+response.status+').');
       const next=readDocument(await response.json());
       if(session!==sessionVersion)return;
-      if(next.projectId!==report?.projectId)clearAdmission();
+      if(next.projectId!==report?.projectId || next.reporter?.cardId!==report?.reporter?.cardId)clearAdmission();
       report=next;lastFailure='';render();
       const sample=report.generatedAt;
       if (sample!==linksSample) {
         linksSample=sample;
         fetchInstallationLinks(location.href).then(value=>{
-          if (linksSample===sample && report && JSON.stringify(value)!==JSON.stringify(links)) {links=value;render();}
-        }).catch(()=>{if (linksSample===sample) linksSample=null;});
+          if (linksSample===sample && session===sessionVersion && report && value && typeof value==='object' &&
+              !Array.isArray(value) && JSON.stringify(value)!==JSON.stringify(links)) {
+            const changedAuthor=links?.ciComparisonAuthor!==value?.ciComparisonAuthor;
+            links=value;
+            if (changedAuthor) {comparisonVersion++;comparison=undefined;checkComparison(token);}
+            render();
+          }
+        }).catch(()=>{if (linksSample===sample && session===sessionVersion) linksSample=null;});
       }
     }catch(error){
       if(session!==sessionVersion)return;
@@ -1262,7 +1386,7 @@ function start() {
     }finally{
       clearTimeout(timer);busy=false;button.disabled=false;button.textContent='Refresh';
       if(session!==sessionVersion)refresh();
-      else if(report)checkAdmission(report.projectId,token);
+      else if(report){checkAdmission(report.projectId,token);checkComparison(token);}
     }
   }
   ui('refresh').addEventListener('click',refresh);
@@ -1270,7 +1394,7 @@ function start() {
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
   window.addEventListener('storage',e=>{
     if(e.key!=='fn.authToken' && e.key!==null)return;
-    sessionVersion++;report=undefined;clearAdmission();ui('dashboard').hidden=true;ui('report-link').hidden=true;
+    sessionVersion++;linksSample=null;report=undefined;clearAdmission();ui('dashboard').hidden=true;ui('report-link').hidden=true;
     ui('subtitle').textContent='Checking your Fusion session…';ui('footer-time').textContent='';notice('');refresh();
   });
   setInterval(()=>{if(!document.hidden)refresh();},60000);
