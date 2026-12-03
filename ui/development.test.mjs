@@ -63,6 +63,22 @@ test('read a private report over the network and remove only its earlier Cache S
   })));
 });
 
+test('installation links evict only their own stale entry before an anonymous network read', async () => {
+  const { fetchInstallationLinks } = await import('./development/dashboard.mjs');
+  const target='https://fusion.example/development/links.json';
+  const cached=new Map([[target,'old'],[target+'?separate','other'],['https://fusion.example/development/report','report']]);
+  const storage={keys:async()=>['one'],open:async()=>({delete:async(url,options)=>{
+    assert.deepEqual(options,{ignoreVary:true});return cached.delete(url);
+  }})};
+  const source={imageWorkflowUrl:'https://forge.example/team/app/actions'};
+  const result=await fetchInstallationLinks('https://fusion.example/development/?scope=project#production',storage,async(url,options)=>{
+    assert.equal(url,target);assert.equal(cached.has(target),false);
+    assert.equal(options.credentials,'omit');assert.equal(options.cache,'no-store');assert.equal(options.redirect,'error');
+    return {ok:true,json:async()=>source};
+  });
+  assert.equal(result,source);assert.deepEqual([...cached.values()],['other','report']);
+});
+
 test('show measured hold causes in descending order only when they account for the selected blocked stage', () => {
   const external = {key:'external', label:'External dependency', seconds:1800, cards:1};
   const parked = {key:'parked', label:'Engine or operator pause', seconds:5400, cards:2};
