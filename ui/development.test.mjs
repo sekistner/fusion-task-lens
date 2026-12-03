@@ -1,3 +1,4 @@
+import {failedVotingJobs} from './development/dashboard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clearLegacyReport, fetchReport, buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
@@ -93,4 +94,12 @@ test('link measured buildsets only to the configured native CI view',()=>{
   }
   assert.equal(buildsetHref(base,'../jobs'),null);
   assert.equal(buildsetHref('',id),null);
+});
+
+test('direct the investigation to distinct voting failures in observed failed buildsets',()=>{
+  const build={available:true,result:'FAILURE',votingFailures:['compile','types']};
+  assert.deepEqual(failedVotingJobs({recentBuildsets:[build,build,
+    {...build,result:'SUCCESS',votingFailures:['recovered']},
+    {...build,available:false,votingFailures:['unverified']}]}),['compile','types']);
+  assert.deepEqual(failedVotingJobs({}),[]);
 });

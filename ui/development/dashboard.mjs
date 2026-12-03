@@ -360,13 +360,18 @@ const pressureSignals = [
   ['dbLocks','Database lock waits','p90','waiting backends','Inspect transaction and lock duration.']
 ];
 
+export function failedVotingJobs(ci) {
+  const failed=new Set(['FAILURE','RETRY_LIMIT','TIMED_OUT','POST_FAILURE','NODE_FAILURE']);
+  const builds=array(ci?.recentBuildsets).filter(b=>b.available && failed.has(b.result));
+  return [...new Set(builds.flatMap(b=>array(b.votingFailures)))];
+}
+
 function diagnosticsPanel(parent,scope,report) {
   const d=scope.diagnostics;
   parent.parentElement.hidden=!d;
   if (!d) return;
   const ci=scope.ci || {}, task=d.usage?.task, tool=d.usage?.tool, hb=d.usage?.heartbeat;
-  const builds=array(ci.recentBuildsets).filter(b=>b.available && ['FAILURE','RETRY_LIMIT','TIMED_OUT','POST_FAILURE','NODE_FAILURE'].includes(b.result));
-  const failures=[...new Set(builds.flatMap(b=>array(b.votingFailures)))];
+  const failures=failedVotingJobs(ci);
   if (failures.length) {
     heading(parent,'Investigate failed voting jobs');
     const line=el('p',failures.join(', ')+'. ');
@@ -427,7 +432,7 @@ function diagnosticsPanel(parent,scope,report) {
       return [label,valid(r?.value)?number(r.value)+' '+unit+' ('+percentile+')':'—',valid(r?.extreme)?number(r.extreme)+' · '+stamp(r.endAt)+' UTC':'—',number(r?.samples)+' / '+number(d.pressure.activeBins),check];
     });
     table(host,[['Signal'],['Observation'],['Worst interval ending'],['Intervals','numeric'],['Next check']],rows,'Resource pressure during scoped activity');
-    host.append(el('p','15-minute intervals that overlapped an active card stage or a completed CI run. These readings cover the shared Fusion controller host. Other workloads can contribute.','panel-note'));
+    host.append(el('p','15-minute intervals that overlapped an active card stage, a timed buildset or an observed live CI job. These readings cover the shared Fusion controller host. Other workloads can contribute.','panel-note'));
   } else host.append(el('p',d.pressure?.available?'No active intervals in this window.':'Host pressure telemetry is unavailable.','empty'));
   const ctl=report.controller;
   if (valid(ctl?.memoryBytes) && valid(ctl?.memoryLimitBytes)) measure(host,'Controller memory now',number(ctl.memoryBytes/2**30)+' / '+number(ctl.memoryLimitBytes/2**30)+' GiB');
