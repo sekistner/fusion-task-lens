@@ -144,14 +144,18 @@ export function cardHref(id, projectId) {
   query.set('task',id);
   return '/?'+query.toString();
 }
-export function buildsetHref(base,id) {
-  if(typeof base!=='string' || typeof id!=='string' || !/^[a-f0-9]{32}$/i.test(id)) return null;
+function zuulBuildsetBase(base) {
+  if(typeof base!=='string') return null;
   try {
     const url=new URL(base);
     if(!['https:','http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
        !/^\/t\/[a-z0-9_-]+\/buildset\/$/i.test(url.pathname)) return null;
-    return new URL(id,url).href;
+    return url;
   } catch {return null;}
+}
+export function buildsetHref(base,id) {
+  const url=zuulBuildsetBase(base);
+  return url && typeof id==='string' && /^[a-f0-9]{32}$/i.test(id) ? new URL(id,url).href : null;
 }
 function anchor(id, projectId) {
   const href=cardHref(id,projectId);
@@ -650,24 +654,185 @@ export function failedVotingJobs(ci) {
   return [...new Set(builds.flatMap(b=>array(b.votingFailures)))];
 }
 
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const units = (n, singular, plural = singular+'s') => number(n)+' '+(n===1 ? singular : plural);
+
+export function currentBottleneck(scope, queue, scopeKey, publisher) {
+  const d=scope.diagnostics, jobs=d?.liveCi;
+  const checks=releaseChecksFor(queue,scopeKey), waiting=waitingReleasesFor(queue,scopeKey);
+  const releaseJobs=key=>(checks||[]).reduce((total,check)=>total+check[key],0);
+  const failed=releaseJobs('failed');
+  if (failed) {
+    const affected=checks.filter(check=>check.failed), slotWaits=affected.reduce((n,check)=>n+check.waitingForSlots,0);
+    return {tone:'failure',title:'A release check has failing jobs',target:'release',buildset:affected[0].uuid,
+      evidence:units(failed,'failed job')+' across '+units(affected.length,'active release check')+
+        (scopeKey==='project'?' in the project.':' linked to this programme.')+
+        (slotWaits?' '+units(slotWaits,'other job')+(slotWaits===1?' was':' were')+' waiting for CI slots.':'')};
+  }
+
+  // Candidate release checks can also appear in the project queue. Compare the observations without adding them.
+  const waits=[
+    {key:'semaphore',release:'waitingForSlots',title:'CI jobs are waiting for slots',cause:'a semaphore'},
+    {key:'nodes',title:'CI jobs are waiting for runners',cause:'a worker node'},
+    {key:'dependencies',release:'waitingForDependencies',title:'CI jobs are waiting on other jobs',cause:'a prerequisite job'},
+  ].map(row=>{
+    const fromQueue=count(jobs?.[row.key]) ? jobs[row.key] : 0;
+    const fromRelease=row.release ? releaseJobs(row.release) : 0;
+    return {...row, n:Math.max(fromQueue,fromRelease), fromRelease:fromRelease>fromQueue};
+  }).sort((a,b)=>b.n-a.n);
+  const top=waits[0];
+  if (top.n) {
+    const where=top.fromRelease ? 'in linked release checks' : scopeKey==='project' ? 'in the project queue' : 'on programme card branches';
+    const pool=top.key==='semaphore' && !top.fromRelease && array(jobs?.semaphores).find(p=>p?.jobs===top.n && typeof p.name==='string');
+    return {tone:'wait',title:top.title,target:top.fromRelease?'release':'jobs',
+      evidence:units(top.n,'job')+' '+where+' '+(top.n===1?'was':'were')+' waiting for '+(pool ? pool.name : top.cause)+'.'};
+  }
+  if (waiting?.length) return {tone:'wait',title:'A release is waiting to start',target:'release',
+    evidence:units(waiting.length,'release candidate')+' queued for CI. The release queue shows the preceding check when one is recorded.'};
+
+  const runs=array(publisher?.scopes).includes(scopeKey) ? publisherRuns(publisher) : null;
+  const waitingImage=runs?.find(run=>['waiting','blocked'].includes(run.state) && run.historyComplete===true &&
+    !run.endedAt && !run.attempts.length && valid(run.awaitingFirstSeconds));
+  if (waitingImage) return {tone:'wait',title:'Image publication was waiting for its first worker',target:'publisher',
+    evidence:'The publisher had waited '+preciseDuration(waitingImage.awaitingFirstSeconds)+' at its '+stamp(publisher.observedAt)+' UTC observation.'};
+
+  const reason=Object.entries(d?.waitReasons||{}).filter(([,n])=>count(n)&&n>0).sort((a,b)=>b[1]-a[1])[0];
+  if (reason) {
+    const [label,n]=reason;
+    const titles={'Owner pause':'Work is paused by its owner','Paused':'Work is paused','Dependency':'Cards are waiting on dependencies',
+      'External dependency':'Cards are waiting on external dependencies','File lease':'Cards are waiting for a file lease',
+      'Token limit':'A token budget is holding work','Capacity':'Work is waiting for execution capacity'};
+    return {tone:'wait',title:titles[label]||'Cards have a recorded hold',target:'cards',
+      evidence:units(n,'card')+' with the hold “'+label+'”. This is the most common recorded card hold in this scope.'};
+  }
+  if (scope.blocked>0) return {tone:'wait',title:'Cards have a recorded hold',target:'cards',evidence:units(scope.blocked,'card')+' marked as blocked at this observation.'};
+  if (jobs?.other>0 || jobs?.paused>0) return {tone:'observe',title:'CI has pending or paused jobs',target:'jobs',
+    evidence:'The sampled job states do not identify a specific resource constraint.'};
+  const known=jobs && ['semaphore','nodes','dependencies','other','paused'].every(k=>count(jobs[k])) &&
+    scope.blocked===0 && checks && waiting && !queue.partial;
+  return known ? {tone:'quiet',title:'No recorded wait at this sample',target:'timing',evidence:'The sampled CI jobs, release queue and card holds show no current wait.'} :
+    {tone:'observe',title:'Current wait data is incomplete',target:'coverage',evidence:'The available CI, release and card records do not establish a current bottleneck.'};
+}
+
+function hostBottleneck(pressure) {
+  if (!pressure?.available || !count(pressure.activeBins) || pressure.activeBins<4) return null;
+  const value=key=>{
+    const v=pressure.readings?.[key];
+    return v && valid(v.value) && count(v.samples) && v.samples>=Math.max(4,pressure.activeBins/2) ? v.value : undefined;
+  };
+  const ram=value('memoryAvailable'), memory=value('memoryWait'), io=value('ioWait'), disk=value('diskQueue'),
+    cpu=value('controllerCpu'), cpuWait=value('cpuWait');
+  let title,evidence;
+  if (memory>=5 && ram<=10) {
+    title='Shared-host memory pressure';evidence=pct(memory)+' memory stall time (p90) and '+pct(ram)+' available RAM (p10).';
+  } else if (io>=10 && disk>=1) {
+    title='Shared-host disk pressure';evidence=pct(io)+' I/O stall time and '+number(disk)+' requests in flight on the busiest disk (both p90).';
+  } else if (cpu>=90 && cpuWait>=10) {
+    title='Shared-host CPU pressure';evidence='The controller used '+pct(cpu)+' of one core and runnable work waited on CPU for '+pct(cpuWait)+' of time (both p90).';
+  } else return null;
+  return {tone:'observe',title,evidence:evidence+' Compare the affected 15-minute intervals with slow work.',target:'pressure'};
+}
+
+export function periodBottleneck(scope) {
+  const ci=scope.ci, samples=ci?.samples, failed=ci?.failed;
+  const hasCi=ci?.available===true && count(samples) && samples>0;
+  if (hasCi && count(failed) && failed<=samples && failed>0 && failed*2>=samples) {
+    const names=failedVotingJobs(ci);
+    const evidence=samples===1 ? 'This was the only timed CI run in this window. ' : '';
+    return {tone:'failure',title:samples===1?'One CI run failed':number(failed)+' of '+units(samples,'CI run')+' failed',
+      evidence:evidence+(names.length?'Start with the failed voting checks, including '+names.slice(0,3).join(', ')+'.':'Inspect a failed run to find the check that stopped it.'),
+      target:array(ci.recentBuildsets).length?'builds':'quality'};
+  }
+  const stages=array(scope.stages);
+  const total=stages.reduce((n,r)=>n+(valid(r?.seconds)?r.seconds:0),0);
+  const held=stages.find(r=>r?.key==='blocked');
+  if (total && held?.seconds>total/2) {
+    const cause=blockedTimeRows(scope)[0];
+    return {tone:'wait',title:'Holds account for most recorded card time',target:'timing',
+      evidence:pct(100*held.seconds/total)+' of accumulated card time was spent blocked.'+(cause?' The largest recorded cause was '+cause.label+' ('+number(cause.hours)+' card-hours).':'')};
+  }
+  const pressure=hostBottleneck(scope.diagnostics?.pressure);
+  if (pressure) return pressure;
+  const pair=ciTiming(ci);
+  if (pair && pair.before!==pair.after) return {
+    tone:'observe', title:pair.before>pair.after?'CI spent longer waiting to start':'Most CI time followed the first job',target:array(ci.recentBuildsets).length?'builds':'quality',
+    evidence:pair.before>pair.after?'The median wait to start exceeded the time from the first job to completion.':'The interval after the first start includes running jobs and waits between them.',
+  };
+  return {tone:'observe',title:'No clear bottleneck in this period',target:'details',
+    evidence:'Compare stage timing and measurement coverage. Effective token rates include tools and waiting.'};
+}
+
+function ciTiming(ci) {
+  if (ci?.available!==true || !count(ci.pairedSamples) || !ci.pairedSamples ||
+      !valid(ci.pairedFirstStartP50Seconds) || !valid(ci.afterFirstStartP50Seconds)) return null;
+  return {before:ci.pairedFirstStartP50Seconds,after:ci.afterFirstStartP50Seconds,n:ci.pairedSamples};
+}
+
+function findingCard(label,finding,links) {
+  const targets={
+    publisher:['Inspect the image workflow','publisher'], release:['Inspect release jobs','release-queue'], jobs:['Inspect CI job waits','bottlenecks'],
+    cards:['Trace the waiting cards','blockers'],builds:['Inspect sampled CI runs','recent-ci'],
+    quality:['See CI outcomes','quality'],timing:['See time by stage','timing'],
+    pressure:['Inspect host measurements','host-pressure'],coverage:['Check measurement coverage','coverage'],
+    details:['Explore the measurements','bottlenecks'],
+  };
+  const card=el('article',null,'finding finding-'+finding.tone);
+  card.append(el('p',label,'finding-label'),el('h3',finding.title),el('p',finding.evidence,'finding-evidence'));
+  const [text,id]=targets[finding.target],link=el('a',text,'finding-action');
+  const buildset=buildsetHref(links?.zuulBuildsetBase,finding.buildset);
+  if(buildset){link.href=buildset;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open the failing CI run';}
+  else link.href='#'+id;
+  link.addEventListener('click',()=>{const dest=document.getElementById(id);if(dest?.tagName==='DETAILS') dest.open=true;});
+  card.append(link);
+  return card;
+}
+
+export function grafanaHref(value) {
+  try {
+    const url=new URL(value);
+    if(url.protocol!=='https:' || url.username || url.password || url.hash || !/^\/d\/[\w-]+\/[\w-]+\/?$/.test(url.pathname)) return null;
+    for(const [key,val] of url.searchParams){
+      if(key==='var-cluster' && /^[\w.-]*$/.test(val)) continue;
+      if(key==='var-instance' && /^[\w.-]+(?::[0-9]{1,5})?$/.test(val)) continue;
+      return null;
+    }
+    return url.href;
+  } catch {return null;}
+}
+
+function bottleneckSummary(parent,scope,report,scopeKey,period,links,stale) {
+  parent.replaceChildren();parent.hidden=!scope.diagnostics;
+  if(parent.hidden) return;
+  const head=el('div',null,'finding-heading'),title=el('h2','Bottleneck summary');title.id='bottleneck-summary-title';
+  const cadence=valid(report.cadenceSeconds)&&report.cadenceSeconds>0?' · Reports every '+preciseDuration(report.cadenceSeconds):'';
+  head.append(title,el('small',(stale?'Overdue · last sample ':'Sampled ')+stamp(report.generatedAt)+' UTC'+cadence,stale?'finding-stale':'method'));
+  const grid=el('div',null,'finding-grid'),current=findingCard('At the last sample',currentBottleneck(scope,report.liveReleaseQueue,scopeKey,report.protectedPublisher),links);
+  const history=findingCard(period.label,periodBottleneck(scope),links),pair=ciTiming(scope.ci);
+  if(pair){
+    const comparisons=el('div',null,'ci-comparison');
+    comparisons.append(el('p','Median CI timing · '+units(pair.n,'completed run'),'comparison-caption'));
+    for(const [label,seconds] of [['Before the first job',pair.before],['First start to completion',pair.after]]){
+      const row=el('div',null,'comparison-row'),bar=el('progress');
+      bar.max=Math.max(pair.before,pair.after,1);bar.value=seconds;bar.setAttribute('aria-hidden','true');
+      row.append(el('span',label),bar,el('strong',preciseDuration(seconds)));comparisons.append(row);
+    }
+    comparisons.append(el('small','The second interval includes waits between jobs.','comparison-caption'));
+    history.insertBefore(comparisons,history.lastElementChild);
+  }
+  grid.append(current,history);parent.append(head,grid);
+  const sources=el('div',null,'finding-sources'),zuul=zuulBuildsetBase(links?.zuulBuildsetBase);
+  for(const [text,href] of [['Live CI queue',zuul && new URL('../status',zuul).href],['Controller in Grafana',grafanaHref(links?.controllerDashboardUrl)],['Host pressure in Grafana',grafanaHref(links?.hostDashboardUrl)]]){
+    if(!href) continue;
+    const a=el('a',text);a.href=href;a.target='_blank';a.rel='noopener noreferrer';sources.append(a);
+  }
+  if(sources.childElementCount)parent.append(sources);
+}
+
 function diagnosticsPanel(parent,scope,report) {
   const d=scope.diagnostics;
   parent.parentElement.hidden=!d;
   if (!d) return;
   const ci=scope.ci || {}, task=d.usage?.task, tool=d.usage?.tool, hb=d.usage?.heartbeat;
-  const failures=failedVotingJobs(ci);
-  if (failures.length) {
-    heading(parent,'Investigate failed voting jobs');
-    const line=el('p',failures.join(', ')+'. ');
-    const link=el('a','Inspect sampled buildsets');link.href='#recent-ci';
-    link.addEventListener('click',()=>{const details=document.getElementById('recent-ci');if(details)details.open=true;});
-    line.append(link);parent.append(line);
-  } else if (scope.blocked>0) {
-    heading(parent,'Inspect waiting cards');
-    parent.append(el('p',number(scope.blocked)+' cards currently have a recorded hold. Check the owners and dependencies in Waiting work.'));
-  } else {
-    heading(parent,'Compare delivery time and resource pressure');
-  }
   const waits=Object.entries(d.waitReasons || {}).filter(([,n])=>valid(n)&&n>0).sort((a,b)=>b[1]-a[1]);
   if (waits.length) parent.append(el('p',waits.map(([reason,n])=>reason+' '+number(n)).join(' · '),'panel-note'));
   const detail=(label)=>{
@@ -709,7 +874,7 @@ function diagnosticsPanel(parent,scope,report) {
       measure(model,'Summed tool time',preciseDuration(tool.seconds),number(tool.timed)+' timed terminal events of '+number(tool.events)+' · '+number(tool.errors)+' tool errors. Concurrent calls each contribute their duration.');
       if (tool.slowestByTotal) measure(model,'Most measured tool time',tool.slowestByTotal.name+' · '+preciseDuration(tool.slowestByTotal.seconds));
   } else model.append(el('p','Tool timing is unavailable.','empty'));
-  const host=detail('Shared controller host pressure');
+  const host=detail('Shared controller host pressure');host.id='host-pressure';
   if (d.pressure?.available && d.pressure.activeBins) {
     const rows=pressureSignals.map(([key,label,percentile,unit,check])=>{
       const r=d.pressure.readings?.[key];
@@ -806,7 +971,7 @@ function start() {
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
   let report,links={},linksSample=null,lastFailure='',busy=false;
-  let requestedSection=['#production','#release-queue','#cutouts','#programme'].includes(location.hash)?location.hash.slice(1):null;
+  let requestedSection=['#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   function render(){
     if(!report)return;
@@ -837,6 +1002,7 @@ function start() {
     for(const [key,v] of Object.entries(available)){
       const opt=el('option',v.label);opt.value=key;opt.selected=currentPeriod===key;select.append(opt);
     }
+    bottleneckSummary(ui('bottleneck-summary'),scope,report,currentScope,period,links,stale);
     programmePanel(ui('programme'),scope,report);
     releaseQueuePanel(ui('release-queue'),report,currentScope,links);
     publisherPanel(ui('publisher'),report,currentScope,links);

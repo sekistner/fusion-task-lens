@@ -82,3 +82,21 @@ details{margin-top:.7rem}summary{cursor:pointer;color:var(--accent);font-size:.8
 .cutout-lane h3{margin:0 0 .25rem;font-size:1rem}.cutout-lane strong{font-size:1.12rem}.cutout-lane div{margin-top:.55rem}
 
 .deployment-image{margin:.65rem 0}.deployment-image code{overflow-wrap:anywhere;white-space:normal}.deployment-image summary{cursor:pointer}.deployment-source{margin-top:.6rem}
+
+.bottleneck-summary{margin:0 0 1.15rem;background:#fff;border:1px solid #aebfbc;border-radius:.72rem;overflow:hidden}
+.finding-heading{display:flex;align-items:baseline;justify-content:space-between;gap:.45rem 1rem;flex-wrap:wrap;padding:.9rem 1.3rem;background:#e8f0ed;border-bottom:1px solid var(--line)}
+.finding-heading h2{font-size:1.28rem}.finding-heading small{font-size:.82rem}.finding-stale{color:#804513;font-weight:650}
+.finding-grid{display:grid;grid-template-columns:1fr 1fr}
+.finding{min-width:0;padding:1.1rem 1.3rem 1.2rem;display:flex;align-items:flex-start;flex-direction:column;gap:.46rem;--finding-color:var(--slate)}
+.finding+.finding{border-left:1px solid var(--line)}.finding-failure{--finding-color:var(--danger)}.finding-wait{--finding-color:#8a501b}.finding-quiet{--finding-color:var(--accent)}
+.finding-label{display:flex;align-items:center;gap:.42rem;color:var(--muted);font-size:.79rem;font-weight:650}
+.finding-label::before{content:"";height:.55rem;width:.55rem;background:var(--finding-color);border-radius:50%}
+.finding h3{font-size:clamp(1.25rem,2.1vw,1.8rem);line-height:1.15;letter-spacing:-.04em;text-wrap:balance}
+.finding-evidence{color:var(--slate);line-height:1.42;max-width:64ch;overflow-wrap:anywhere;font-size:.95rem}
+.finding-action{margin-top:auto;padding-top:.45rem;font-weight:630;font-size:.91rem}
+.ci-comparison{width:100%;max-width:32rem;margin:.18rem 0}.comparison-caption{font-size:.78rem;color:var(--muted);margin-bottom:.22rem}
+.comparison-row{display:grid;grid-template-columns:9rem minmax(1.8rem,1fr) 4rem;align-items:center;gap:.55rem;font-size:.81rem}
+.comparison-row strong{text-align:right;font-variant-numeric:tabular-nums}.comparison-row progress{appearance:none;width:100%;height:.42rem;border:0;border-radius:1rem;background:#e5ecea;overflow:hidden}
+.comparison-row progress::-webkit-progress-bar{background:#e5ecea}.comparison-row progress::-webkit-progress-value{background:#427c71}.comparison-row progress::-moz-progress-bar{background:#427c71}
+.finding-sources{display:flex;flex-wrap:wrap;gap:.42rem 1.4rem;padding:.54rem 1.3rem;border-top:1px solid var(--line);font-size:.83rem}
+@media(max-width:44rem){.finding-grid{grid-template-columns:1fr}.finding+.finding{border-left:0;border-top:1px solid var(--line)}.finding{padding:.95rem 1rem}.finding-heading,.finding-sources{padding-inline:1rem}}
