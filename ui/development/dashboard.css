@@ -80,3 +80,5 @@ details{margin-top:.7rem}summary{cursor:pointer;color:var(--accent);font-size:.8
 .cutout-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12.5rem),1fr));gap:1.15rem;margin:1.1rem 0}
 .cutout-lane{border-left:2px solid var(--line);padding-left:.8rem;display:grid;align-content:start;gap:.22rem}
 .cutout-lane h3{margin:0 0 .25rem;font-size:1rem}.cutout-lane strong{font-size:1.12rem}.cutout-lane div{margin-top:.55rem}
+
+.deployment-image{margin:.65rem 0}.deployment-image code{overflow-wrap:anywhere;white-space:normal}.deployment-image summary{cursor:pointer}.deployment-source{margin-top:.6rem}

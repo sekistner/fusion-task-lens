@@ -17,6 +17,15 @@ test('scheduled empty selections, unavailable events and actual publications sta
   assert.equal(cutoutDisplay({latest:{state:'ambiguous'},publicationState:'matched',lastPublished:{at:generatedAt,count:-1}}).publication,'Awaiting confirmation');
 });
 
+test('deployment links bind a full Git revision to the configured HTTPS commit path', async () => {
+  const { deploymentSourceHref } = await import('./development/dashboard.mjs');
+  const revision='a'.repeat(40), base='https://git.example.test/group/app/-/commit/';
+  assert.equal(deploymentSourceHref(base,revision),base+revision);
+  for (const invalid of ['javascript:alert(1)','https://user@host/commit/','https://host/commit/?next=other','https://host/actions/'])
+    assert.equal(deploymentSourceHref(invalid,revision),null);
+  for (const invalid of ['../other','b'.repeat(7),null]) assert.equal(deploymentSourceHref(base,invalid),null);
+});
+
 test('active release checks use scoped sources and disjoint job counts',async () => {
   const { releaseChecksFor } = await import('./development/dashboard.mjs');
   const release={uuid:'e'.repeat(32),source:'b'.repeat(40),enqueuedAt:generatedAt,total:6,passed:1,failed:1,
