@@ -63,11 +63,33 @@ function pretty(value) {
   return clean ? clean[0].toUpperCase()+clean.slice(1) : 'Unspecified';
 }
 
-export function fetchReport(token, signal) {
+function readFusion(path, token, signal) {
   const headers = {Accept:'application/json'};
   if (token) headers.Authorization = 'Bearer ' + token;
-  // The stock service worker passes this non-allowlisted API path to the network.
-  return fetch('/api/development/report', {headers, credentials:'same-origin', cache:'no-store', redirect:'error', signal});
+  return fetch(path, {headers, credentials:'same-origin', cache:'no-store', redirect:'error', signal});
+}
+
+export function fetchReport(token, signal) {
+  return readFusion('/api/development/report',token,signal);
+}
+
+export async function fetchProjectAdmission(projectId, token, signal) {
+  if (typeof projectId !== 'string' || !projectId.trim()) throw Error('Project unavailable');
+  // Both of these API reads go straight to the network in the stock service worker.
+  const query=new URLSearchParams({projectId});
+  const response=await readFusion('/api/executor/stats?'+query,token,signal);
+  if (!response.ok) throw Error('Executor status unavailable');
+  const {enginePaused,globalPause}=await response.json();
+  if (typeof enginePaused !== 'boolean' || typeof globalPause !== 'boolean') throw Error('Incomplete executor status');
+  return {enginePaused,globalPause,checkedAt:new Date().toISOString()};
+}
+
+export function admissionLabel(state) {
+  if (typeof state?.enginePaused !== 'boolean' || typeof state.globalPause !== 'boolean') return 'Scheduling status unavailable';
+  if (state.globalPause && state.enginePaused) return 'Global and project pauses active';
+  if (state.globalPause) return 'Global pause active';
+  if (state.enginePaused) return 'Project pause active';
+  return 'Scheduling enabled';
 }
 
 async function forgetEntry(url, options, storage) {
@@ -577,7 +599,7 @@ function externalTiming(parent,label,data) {
 }
 function qualityPanel(parent,scope,report,links) {
   heading(parent,'Review, CI and promotion');
-  measure(parent,'Review queue now',number(scope.inReview));
+  measure(parent,'Review queue at the sample',number(scope.inReview));
   measure(parent,'Retry events',number(scope.retryEvents));
   measure(parent,'Cards with rework',number(scope.reworkCards));
   measure(parent,'Integrated in period',number(scope.integrated));
@@ -1135,9 +1157,24 @@ function start() {
   const search=new URLSearchParams(location.search);
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
-  let report,links={},linksSample=null,lastFailure='',busy=false;
-  let requestedSection=['#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme','#availability','#publisher','#card-limits'].includes(location.hash)?location.hash.slice(1):null;
+  let report,links={},linksSample=null,lastFailure='',busy=false,sessionVersion=0,admissionVersion=0;
+  let requestedSection=['#project-scheduling','#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme','#availability','#publisher','#card-limits'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
+  async function checkAdmission(projectId,token) {
+    const version=++admissionVersion;
+    let state;
+    try {state=await fetchProjectAdmission(projectId,token,AbortSignal.timeout(6000));} catch {}
+    if (version!==admissionVersion || report?.projectId!==projectId) return;
+    ui('admission-label').textContent=admissionLabel(state);
+    ui('admission-label').classList.toggle('finding-stale',Boolean(state?.enginePaused || state?.globalPause));
+    ui('admission-time').textContent=state?'Executor checked '+stamp(state.checkedAt)+' UTC':'Live executor check unavailable';
+  }
+  function clearAdmission() {
+    admissionVersion++;
+    ui('admission-label').textContent='Checking scheduling…';
+    ui('admission-label').classList.remove('finding-stale');
+    ui('admission-time').textContent='';
+  }
   function render(){
     if(!report)return;
     const available=periods(report);
@@ -1153,6 +1190,7 @@ function start() {
     ui('dashboard').hidden=false;ui('signed-out').hidden=true;
     ui('subtitle').textContent=(scope.label||pretty(currentScope))+' · '+stamp(period.windowStart,dayFormat)+' – '+stamp(report.generatedAt,dayFormat)+' · Updated '+stamp(report.generatedAt)+' UTC';
     ui('footer-time').textContent='Sampled '+stamp(report.generatedAt)+' UTC';
+    ui('admission-sample').textContent='Last report '+stamp(report.generatedAt)+' UTC · '+(scope.label||pretty(currentScope))+' had '+number(scope.queued)+' queued and '+number(scope.blocked)+' blocked.';
     const link=ui('report-link');
     link.hidden=!cardId(report.reporter?.cardId);
     if(!link.hidden)link.href=cardHref(report.reporter.cardId,report.projectId);
@@ -1176,11 +1214,11 @@ function start() {
     cutoutPanel(ui('cutouts'),report,currentScope);
     const cards=ui('summary');cards.replaceChildren();
     summary(cards,number(scope.completed),'Completed',number(scope.started)+' started in period');
-    summary(cards,number(scope.wip),'Work in progress',number(scope.inReview)+' in review now');
-    summary(cards,number(scope.blocked),'Blocked now',number(scope.queued)+' queued now');
+    summary(cards,number(scope.wip),'Work in progress',number(scope.inReview)+' in review at the sample');
+    summary(cards,number(scope.blocked),'Blocked at the sample',number(scope.queued)+' queued at the sample');
     summary(cards,duration(scope.cycleP50Seconds),'Median cycle time',duration(scope.leadP50Seconds)+' median lead time');
     ui('timing-note').textContent=period.label+' · UTC';
-    ui('block-note').textContent='Current snapshot · '+stamp(report.generatedAt)+' UTC';
+    ui('block-note').textContent='Report sampled '+stamp(report.generatedAt)+' UTC';
     for(const [id,fn] of Object.entries({diagnostics:diagnosticsPanel,'limit-panel':cardLimitsPanel,'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
       const panel=ui(id);panel.replaceChildren();fn(panel,scope,report,links);
     }
@@ -1193,17 +1231,22 @@ function start() {
     if(busy)return;
     busy=true;const button=ui('refresh');button.disabled=true;button.textContent='Refreshing…';
     const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),15000);
+    const session=sessionVersion;
+    // Fusion 0.77's first-party board uses this same-origin session.
+    let token;
+    try{token=localStorage.getItem('fn.authToken');}catch{}
     try{
-      // Fusion 0.77's first-party dashboard uses this same-origin local-storage session key.
-      let token;
-      try{token=localStorage.getItem('fn.authToken');}catch{}
       const response=await fetchReport(token,abort.signal);
+      if(session!==sessionVersion)return;
       if(response.status===401||response.status===403){
-        report=undefined;ui('dashboard').hidden=true;ui('signed-out').hidden=false;ui('report-link').hidden=true;
+        report=undefined;clearAdmission();ui('dashboard').hidden=true;ui('signed-out').hidden=false;ui('report-link').hidden=true;
         ui('subtitle').textContent='This report uses your Fusion sign-in.';ui('footer-time').textContent='';notice('');return;
       }
       if(!response.ok)throw Error('The reporting document could not be loaded (HTTP '+response.status+').');
-      report=readDocument(await response.json());lastFailure='';render();
+      const next=readDocument(await response.json());
+      if(session!==sessionVersion)return;
+      if(next.projectId!==report?.projectId)clearAdmission();
+      report=next;lastFailure='';render();
       const sample=report.generatedAt;
       if (sample!==linksSample) {
         linksSample=sample;
@@ -1212,15 +1255,24 @@ function start() {
         }).catch(()=>{if (linksSample===sample) linksSample=null;});
       }
     }catch(error){
+      if(session!==sessionVersion)return;
       lastFailure=error?.name==='AbortError'?'The report request timed out.':error.message || 'The report request failed.';
       if(report){lastFailure+=' Showing the last loaded sample.';render();}
       else {ui('subtitle').textContent='Awaiting a report from the development reporting agent.';notice(lastFailure);}
-    }finally{clearTimeout(timer);busy=false;button.disabled=false;button.textContent='Refresh';}
+    }finally{
+      clearTimeout(timer);busy=false;button.disabled=false;button.textContent='Refresh';
+      if(session!==sessionVersion)refresh();
+      else if(report)checkAdmission(report.projectId,token);
+    }
   }
   ui('refresh').addEventListener('click',refresh);
   ui('period').addEventListener('change',()=>{currentPeriod=ui('period').value;render();});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
-  window.addEventListener('storage',e=>{if(e.key==='fn.authToken')refresh();});
+  window.addEventListener('storage',e=>{
+    if(e.key!=='fn.authToken' && e.key!==null)return;
+    sessionVersion++;report=undefined;clearAdmission();ui('dashboard').hidden=true;ui('report-link').hidden=true;
+    ui('subtitle').textContent='Checking your Fusion session…';ui('footer-time').textContent='';notice('');refresh();
+  });
   setInterval(()=>{if(!document.hidden)refresh();},60000);
   refresh();
 }

@@ -6,6 +6,51 @@ const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
 const sample={schema:'development-kpis/v1',generatedAt,windowStart,scopes};
 
+test('project admission reads only the signed-in project executor flags independently of its report', async t => {
+  const {fetchProjectAdmission, admissionLabel}=await import('./development/dashboard.mjs');
+  let answer={enginePaused:true,globalPause:false,extra:'unused'};
+  const urls=[];
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    urls.push(url);
+    assert.equal(url,'/api/executor/stats?projectId=proj_example');
+    assert.equal(options.credentials,'same-origin');
+    assert.equal(options.cache,'no-store');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.headers.Authorization,'Bearer example-session');
+    return Response.json(answer);
+  });
+  const first=await fetchProjectAdmission('proj_example','example-session',AbortSignal.timeout(1000));
+  assert.equal(first.enginePaused,true);
+  assert.equal(first.globalPause,false);
+  assert.ok(Number.isFinite(Date.parse(first.checkedAt)));
+  assert.equal(first.extra,undefined);
+  assert.equal(admissionLabel(first),'Project pause active');
+  answer={enginePaused:false,globalPause:false};
+  assert.equal(admissionLabel(await fetchProjectAdmission('proj_example','example-session')),'Scheduling enabled');
+  assert.equal(admissionLabel({enginePaused:false,globalPause:true}),'Global pause active');
+  assert.equal(admissionLabel({enginePaused:true,globalPause:true}),'Global and project pauses active');
+  answer={enginePaused:false};
+  await assert.rejects(fetchProjectAdmission('proj_example','example-session'));
+  answer={enginePaused:'false',globalPause:false};
+  await assert.rejects(fetchProjectAdmission('proj_example','example-session'));
+  const before=urls.length;
+  await assert.rejects(fetchProjectAdmission('','example-session'));
+  assert.equal(urls.length,before);
+});
+
+test('an unavailable project-state request cannot report scheduling enabled',async t=>{
+  const {fetchProjectAdmission, admissionLabel}=await import('./development/dashboard.mjs');
+  const mock=t.mock.method(globalThis,'fetch',async (_url,options)=>{
+    assert.equal(options.headers.Authorization,undefined);
+    return new Response(null,{status:401});
+  });
+  await assert.rejects(fetchProjectAdmission('proj_example',null));
+  mock.mock.mockImplementation(async()=>{throw new TypeError('network unavailable');});
+  await assert.rejects(fetchProjectAdmission('proj_example',null));
+  assert.equal(admissionLabel(null),'Scheduling status unavailable');
+  assert.equal(admissionLabel({enginePaused:false}),'Scheduling status unavailable');
+});
+
 test('scheduled empty selections, unavailable events and actual publications stay distinct',async () => {
   const { cutoutDisplay }=await import('./development/dashboard.mjs');
   const positive={at:generatedAt,count:11};
