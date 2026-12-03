@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clearLegacyReport, fetchReport, buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
+import { failedVotingJobs, clearLegacyReport, fetchReport, buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
 
 const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
@@ -142,6 +142,15 @@ test('link measured buildsets only to the configured native CI view',()=>{
   assert.equal(buildsetHref(base,'../jobs'),null);
   assert.equal(buildsetHref('',id),null);
 });
+
+test('direct the investigation to distinct voting failures in observed failed buildsets',()=>{
+  const build={available:true,result:'FAILURE',votingFailures:['compile','types']};
+  assert.deepEqual(failedVotingJobs({recentBuildsets:[build,build,
+    {...build,result:'SUCCESS',votingFailures:['recovered']},
+    {...build,available:false,votingFailures:['unverified']}]}),['compile','types']);
+  assert.deepEqual(failedVotingJobs({}),[]);
+});
+
 test('waiting candidates have a source and queue identity before a buildset exists', async () => {
   const { waitingReleasesFor } = await import('./development/dashboard.mjs');
   const candidate = {queueId:'a'.repeat(32),source:'b'.repeat(40),enqueuedAt:'2026-12-03T04:07:00Z',
