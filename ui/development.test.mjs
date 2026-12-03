@@ -1,11 +1,42 @@
-import {failedVotingJobs} from './development/dashboard.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clearLegacyReport, fetchReport, buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
+import { failedVotingJobs, clearLegacyReport, fetchReport, buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
 
 const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
 const sample={schema:'development-kpis/v1',generatedAt,windowStart,scopes};
+
+test('scheduled empty selections, unavailable events and actual publications stay distinct',async () => {
+  const { cutoutDisplay }=await import('./development/dashboard.mjs');
+  const positive={at:generatedAt,count:11};
+  assert.deepEqual(cutoutDisplay({latest:{state:'selected',selected:0},lastPublished:positive,publicationState:'matched'}),
+    {selection:'0 selected',publication:'11 published',publicationAt:generatedAt});
+  assert.equal(cutoutDisplay({latest:{state:'skipped'},publicationState:'none-observed'}).selection,'Skipped · lock held');
+  assert.equal(cutoutDisplay({latest:{state:'unobserved'},publicationState:'unconfirmed'}).publication,'Awaiting confirmation');
+  assert.equal(cutoutDisplay({latest:null,publicationState:'none-observed'}).selection,'Schedule unavailable');
+  assert.equal(cutoutDisplay({latest:{state:'ambiguous'},publicationState:'matched',lastPublished:{at:generatedAt,count:-1}}).publication,'Awaiting confirmation');
+});
+
+test('deployment links bind a full Git revision to the configured HTTPS commit path', async () => {
+  const { deploymentSourceHref } = await import('./development/dashboard.mjs');
+  const revision='a'.repeat(40), base='https://git.example.test/group/app/-/commit/';
+  assert.equal(deploymentSourceHref(base,revision),base+revision);
+  for (const invalid of ['javascript:alert(1)','https://user@host/commit/','https://host/commit/?next=other','https://host/actions/'])
+    assert.equal(deploymentSourceHref(invalid,revision),null);
+  for (const invalid of ['../other','b'.repeat(7),null]) assert.equal(deploymentSourceHref(base,invalid),null);
+});
+
+test('active release checks use scoped sources and disjoint job counts',async () => {
+  const { releaseChecksFor } = await import('./development/dashboard.mjs');
+  const release={uuid:'e'.repeat(32),source:'b'.repeat(40),enqueuedAt:generatedAt,total:6,passed:1,failed:1,
+    otherFinished:0,running:1,waitingForSlots:2,waitingForDependencies:1,waitingForOther:0,cards:[{id:'CC-91',scope:'assay'}]};
+  const queue={available:true,checks:[release]};
+  assert.deepEqual(releaseChecksFor(queue,'assay'),[release]);
+  assert.deepEqual(releaseChecksFor(queue,'project'),[release]);
+  assert.deepEqual(releaseChecksFor(queue,'zamler'),[]);
+  assert.equal(releaseChecksFor({available:false},'assay'),null);
+  assert.equal(releaseChecksFor({available:true,checks:[{...release,total:5}]},'project'),null);
+});
 
 test('read a private report over the network and remove only its earlier Cache Storage entry', async t => {
   const calls = [];
@@ -30,6 +61,22 @@ test('read a private report over the network and remove only its earlier Cache S
   assert.deepEqual(deleted, ['first', 'second'].map(name => ({
     name, url: 'https://fusion.example/development/report', options: {ignoreSearch:true, ignoreVary:true},
   })));
+});
+
+test('installation links evict only their own stale entry before an anonymous network read', async () => {
+  const { fetchInstallationLinks } = await import('./development/dashboard.mjs');
+  const target='https://fusion.example/development/links.json';
+  const cached=new Map([[target,'old'],[target+'?separate','other'],['https://fusion.example/development/report','report']]);
+  const storage={keys:async()=>['one'],open:async()=>({delete:async(url,options)=>{
+    assert.deepEqual(options,{ignoreVary:true});return cached.delete(url);
+  }})};
+  const source={imageWorkflowUrl:'https://forge.example/team/app/actions'};
+  const result=await fetchInstallationLinks('https://fusion.example/development/?scope=project#production',storage,async(url,options)=>{
+    assert.equal(url,target);assert.equal(cached.has(target),false);
+    assert.equal(options.credentials,'omit');assert.equal(options.cache,'no-store');assert.equal(options.redirect,'error');
+    return {ok:true,json:async()=>source};
+  });
+  assert.equal(result,source);assert.deepEqual([...cached.values()],['other','report']);
 });
 
 test('show measured hold causes in descending order only when they account for the selected blocked stage', () => {
@@ -102,4 +149,15 @@ test('direct the investigation to distinct voting failures in observed failed bu
     {...build,result:'SUCCESS',votingFailures:['recovered']},
     {...build,available:false,votingFailures:['unverified']}]}),['compile','types']);
   assert.deepEqual(failedVotingJobs({}),[]);
+});
+
+test('waiting candidates have a source and queue identity before a buildset exists', async () => {
+  const { waitingReleasesFor } = await import('./development/dashboard.mjs');
+  const candidate = {queueId:'a'.repeat(32),source:'b'.repeat(40),enqueuedAt:'2026-12-03T04:07:00Z',
+    cards:[{id:'CC-91',scope:'assay'}],aheadBuildset:'c'.repeat(32)};
+  const queue={available:true,checks:[],waitingCandidates:[candidate]};
+  assert.deepEqual(waitingReleasesFor(queue,'assay'),[candidate]);
+  assert.deepEqual(waitingReleasesFor(queue,'zamler'),[]);
+  assert.deepEqual(waitingReleasesFor({available:true,checks:[]},'project'),[]);
+  assert.equal(waitingReleasesFor({...queue,waitingCandidates:[{...candidate,queueId:'invalid'}]},'project'),null);
 });

@@ -103,4 +103,4 @@ The concept draws on [MetaCogAgent](https://arxiv.org/abs/2605.17292): task-capa
 
 Independent community project, MIT licensed. Fusion and model names belong to their owners; no affiliation or endorsement is implied. Feedback from Fusion users is welcome through synthetic examples without private task content or credentials.
 
-Managed installations can set `zuulBuildsetBase` in the view's `links.json` to their Zuul tenant's `/t/<tenant>/buildset/` URL. Recorded buildset IDs then open their native CI records.
+Managed installations can set `zuulBuildsetBase` in the view's `links.json` to their Zuul tenant's `/t/<tenant>/buildset/` URL. Recorded buildset IDs then open their native CI records. An installation that reports a production deployment can also set `protectedCommitBase` to its HTTPS commit directory and `imageWorkflowUrl` to its Forgejo Actions view. The deployment panel links a ready image to its reported digest and compares its source directory with protected Git history.

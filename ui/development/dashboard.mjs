@@ -33,6 +33,26 @@ export function programmeRecord(record) {
     /^[a-f0-9]{40}$/i.test(record.revision||'') ? record : null;
 }
 
+const releaseStates = ['passed','failed','otherFinished','running','waitingForSlots','waitingForDependencies','waitingForOther'];
+export function releaseChecksFor(queue, scope) {
+  if (queue?.available!==true || !Array.isArray(queue.checks)) return null;
+  for (const check of queue.checks) {
+    if (!check || !/^[a-f0-9]{32}$/.test(check.uuid) || !/^[a-f0-9]{40}$/.test(check.source) ||
+        !Array.isArray(check.cards) || !Number.isFinite(Date.parse(check.enqueuedAt)) ||
+        !releaseStates.every(key=>Number.isSafeInteger(check[key]) && check[key]>=0) ||
+        releaseStates.reduce((total,key)=>total+check[key],0)!==check.total) return null;
+  }
+  return queue.checks.filter(check=>scope==='project' || check.cards.some(card=>card?.scope===scope));
+}
+export function waitingReleasesFor(queue, scope) {
+  if (queue?.available!==true) return null;
+  const rows=queue.waitingCandidates??[];
+  if (!Array.isArray(rows) || rows.some(row=>!row || !/^[a-f0-9]{32}$/.test(row.queueId) ||
+      !/^[a-f0-9]{40}$/.test(row.source) || !Array.isArray(row.cards) || !Number.isFinite(Date.parse(row.enqueuedAt)) ||
+      (row.aheadBuildset!=null && !/^[a-f0-9]{32}$/.test(row.aheadBuildset)))) return null;
+  return rows.filter(row=>scope==='project' || row.cards.some(card=>card?.scope===scope));
+}
+
 const stamp = (value, fmt = utcFormat) => typeof value === 'string' && Number.isFinite(Date.parse(value))
   ? fmt.format(new Date(value)) : '—';
 const pct = n => valid(n) ? number(n) + '%' : '—';
@@ -50,13 +70,25 @@ export function fetchReport(token, signal) {
   return fetch('/api/development/report', {headers, credentials:'same-origin', cache:'no-store', redirect:'error', signal});
 }
 
-export async function clearLegacyReport(pageUrl, storage = globalThis.caches) {
+async function forgetEntry(url, options, storage) {
   if (!storage) return;
-  const url = new URL('./report', pageUrl).href;
   await Promise.all((await storage.keys()).map(async name => {
     const cache = await storage.open(name);
-    await cache.delete(url, {ignoreSearch:true, ignoreVary:true});
+    await cache.delete(url, options);
   }));
+}
+
+export function clearLegacyReport(pageUrl, storage = globalThis.caches) {
+  return forgetEntry(new URL('./report',pageUrl).href,{ignoreSearch:true,ignoreVary:true},storage);
+}
+
+export async function fetchInstallationLinks(pageUrl, storage = globalThis.caches, request = fetch) {
+  const url = new URL('./links.json',pageUrl).href;
+  // Stock Fusion checks Cache Storage before fetching JSON assets, even with no-store.
+  await forgetEntry(url,{ignoreVary:true},storage);
+  const response = await request(url,{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
+  if (!response.ok) throw Error('Installation links unavailable');
+  return response.json();
 }
 
 export function readDocument(payload) {
@@ -158,6 +190,191 @@ function table(container, headers, rows, caption) {
 function summary(parent, stat, label, description) {
   const tile=el('article',null,'metric');
   tile.append(el('p',label,'metric-label'),el('strong',stat),el('small',description));parent.append(tile);
+}
+export function cutoutDisplay(row) {
+  const latest=row.latest;
+  let selection='Selection unobserved';
+  if (!latest) selection='Schedule unavailable';
+  else if (latest.state==='selected' && Number.isSafeInteger(latest.selected) && latest.selected>=0) selection=number(latest.selected)+' selected';
+  else if (latest.state==='skipped') selection='Skipped · lock held';
+  else if (latest.state==='ambiguous') selection='Multiple selection records';
+  const last=row.lastPublished;
+  if (row.publicationState==='matched' && Number.isSafeInteger(last?.count) && last.count>0 && Number.isFinite(Date.parse(last.at))) {
+    return {selection,publication:number(last.count)+' published',publicationAt:last.at};
+  }
+  return {selection,publication:row.publicationState==='none-observed'?'None observed in window':'Awaiting confirmation',publicationAt:null};
+}
+
+function cutoutPanel(parent, report, scope) {
+  parent.replaceChildren();
+  const source=report.productionCutouts;
+  parent.hidden=scope!=='assay' || !source;
+  if (parent.hidden) return;
+  const top=el('div',null,'release-head');
+  top.append(el('h2','Production cutouts'));
+  if (Number.isFinite(Date.parse(source.observedAt))) top.append(el('small','Observed '+stamp(source.observedAt)+' UTC','method'));
+  parent.append(top);
+  if (source.available!==true || !Array.isArray(source.lanes) || !source.lanes.length) {
+    parent.append(el('p','Production telemetry was unavailable at this sample.','empty'));
+    return;
+  }
+  const grid=el('div',null,'cutout-grid');
+  for (const row of source.lanes) {
+    const item=el('article',null,'cutout-lane'), display=cutoutDisplay(row);
+    item.append(el('h3',row.label));
+    item.append(el('strong',display.publication));
+    if (display.publicationAt) item.append(el('small',stamp(display.publicationAt)+' UTC batch','method'));
+    const label=row.latest && Number.isFinite(Date.parse(row.latest.at)) ? 'Scheduled '+stamp(row.latest.at)+' UTC' : 'Latest schedule';
+    item.append(el('div',label,'method'),el('span',display.selection));
+    grid.append(item);
+  }
+  parent.append(grid);
+  const details=el('p','Latest positive job in '+number(source.lookbackHours)+' hours. Selection and publication must match the same production pod.','panel-note');
+  if (cardId(source.verificationCard)) details.append(document.createTextNode(' Verified image receipts on '),anchor(source.verificationCard,report.projectId),document.createTextNode('.'));
+  parent.append(details);
+}
+
+export function deploymentSourceHref(base, revision) {
+  if (typeof base!=='string' || !/^[a-f0-9]{40}$/.test(revision || '')) return null;
+  try {
+    const url=new URL(base);
+    if (url.protocol!=='https:' || url.username || url.password || url.search || url.hash ||
+        !url.pathname.endsWith('/commit/')) return null;
+    return new URL(revision,url).href;
+  } catch {return null;}
+}
+function workflowHref(base) {
+  if (typeof base!=='string') return null;
+  try {
+    const url=new URL(base);
+    if (url.protocol!=='https:' || url.username || url.password || url.hash || !url.pathname.endsWith('/actions') ||
+        [...url.searchParams].some(([name,value])=>name!=='workflow' || !/^[a-z0-9_-]+[.]ya?ml$/i.test(value))) return null;
+    return url.href;
+  } catch {return null;}
+}
+function deploymentPanel(parent,report,scope,links) {
+  parent.replaceChildren();
+  const data=report.productionDeployment;
+  parent.hidden=!Array.isArray(data?.scopes) || !data.scopes.includes(scope);
+  if (parent.hidden) return;
+  const title=el('div',null,'release-head');
+  title.append(el('h2','Production deployment'));
+  if (data.observedAt) title.append(el('small','Observed '+stamp(data.observedAt)+' UTC','method'));
+  parent.append(title);
+  if (data.available!==true || !Array.isArray(data.images) || !valid(data.ready) || !valid(data.desired)) {
+    parent.append(el('p','Production telemetry was unavailable at this sample.','empty'));
+    return;
+  }
+  parent.append(el('p',(data.workload || 'Workload')+' · Ready replicas '+number(data.ready)+' / '+number(data.desired)));
+  for (const image of data.images) {
+    if (typeof image.tag!=='string' || !/^sha256:[a-f0-9]{64}$/.test(image.digest || '') || !valid(image.readyPods)) continue;
+    const details=el('details',null,'deployment-image'), summary=el('summary');
+    summary.append(el('code',image.tag),document.createTextNode(' · '+number(image.readyPods)+' ready'));
+    details.append(summary,el('code',image.digest));
+    parent.append(details);
+  }
+  function external(label,href) {
+    const node=el(href?'a':'span',label);
+    if (href) {node.href=href;node.target='_blank';node.rel='noopener noreferrer';}
+    return node;
+  }
+  const comparison=data.comparison;
+  if (data.complete!==true || data.stable!==true || typeof comparison?.directoryMatches!=='boolean') {
+    const state=data.complete===false?'Ready image coverage is incomplete.':data.stable===false?
+      'The deployment has not converged on one ready image.':'Protected source comparison unavailable.';
+    parent.append(el('p',state,'method'));
+  } else {
+    const row=el('p',null,'deployment-source');
+    const revision=comparison.directoryMatches?comparison.head:comparison.change;
+    if (/^[a-f0-9]{40}$/.test(revision || '')) {
+      row.append(document.createTextNode(comparison.directoryMatches?'The application directory matches protected ':
+        'Application source changed on protected main '),
+        external(revision.slice(0,8),deploymentSourceHref(links?.protectedCommitBase,revision)));
+      if (!comparison.directoryMatches && Number.isFinite(Date.parse(comparison.changedAt))) {
+        row.append(document.createTextNode(' · '+stamp(comparison.changedAt)+' UTC'));
+        const age=(Date.parse(data.observedAt)-Date.parse(comparison.changedAt))/1000;
+        if (valid(age)) row.append(document.createTextNode(' · '+duration(age)+' since that change'));
+      }
+      parent.append(row);
+    }
+    const cards=array(comparison.cards).filter(card=>cardId(card?.id) && (scope==='project' || card.scope===scope));
+    if (cards.length) {
+      const row=el('div',null,'release-identity');row.append(el('span','Integrated work in this change','method'));
+      for (const card of cards) row.append(anchor(card.id,report.projectId));
+      parent.append(row);
+    }
+  }
+  const href=workflowHref(links?.imageWorkflowUrl);
+  if (href) parent.append(external('Open image workflow',href));
+}
+
+function releaseQueuePanel(parent, report, scope, links) {
+  parent.replaceChildren();
+  const queue=report.liveReleaseQueue;
+  parent.hidden=!queue;
+  if (!queue) return;
+  const checks=releaseChecksFor(queue,scope);
+  const queued=waitingReleasesFor(queue,scope);
+  const top=el('div',null,'release-head');
+  top.append(el('h2','Live release queue'));
+  if (queue.observedAt) top.append(el('small','Observed '+stamp(queue.observedAt)+' UTC','method'));
+  parent.append(top);
+  if (!checks || (!checks.length && !queued?.length)) {
+    const empty=scope==='project'?'No active candidate release.':'No active release is linked to an integrated card in this scope.';
+    parent.append(el('p',!checks?'The release queue was unavailable at this sample.':
+      queue.partial || !queued?'Release queue coverage is incomplete for this sample.':empty,'empty'));
+    return;
+  }
+  function identityFor(candidate) {
+    const identity=el('div',null,'release-identity');
+    for (const card of candidate.cards) {
+      if (cardId(card?.id) && (scope==='project' || card.scope===scope)) identity.append(anchor(card.id,report.projectId));
+    }
+    identity.append(el('code',candidate.source.slice(0,8)));
+    const elapsed=(Date.parse(queue.observedAt)-Date.parse(candidate.enqueuedAt))/1000;
+    if (valid(elapsed)) identity.append(el('span',duration(elapsed)+' since admission','method'));
+    return identity;
+  }
+  function checkLink(parent,uuid,label) {
+    const href=buildsetHref(links?.zuulBuildsetBase,uuid);
+    if (href) {
+      const link=el('a',label);link.href=href;link.target='_blank';link.rel='noopener noreferrer';parent.append(link);
+    }
+  }
+  for (const check of checks) {
+    const entry=el('article',null,'release-entry');
+    const identity=identityFor(check);
+    checkLink(identity,check.uuid,'Open '+number(check.total)+'-job check');
+    entry.append(identity);
+    const states=el('div',null,'release-states');
+    const waiting=check.waitingForSlots+check.waitingForDependencies+check.waitingForOther;
+    const figures=[['Passed',check.passed],['Running',check.running],['Waiting',waiting]];
+    if (check.failed) figures.push(['Failed',check.failed]);
+    if (check.otherFinished) figures.push(['Other terminal results',check.otherFinished]);
+    for (const [label,value] of figures) {
+      const item=el('span');item.append(el('strong',number(value)),document.createTextNode(' '+label));states.append(item);
+    }
+    entry.append(states);
+    const waits=[];
+    if (check.waitingForSlots) waits.push(number(check.waitingForSlots)+' waiting for a semaphore');
+    if (check.waitingForDependencies) waits.push(number(check.waitingForDependencies)+' waiting for dependencies');
+    if (check.waitingForOther) waits.push(number(check.waitingForOther)+' awaiting another start condition');
+    if (waits.length) entry.append(el('p',waits.join(' · '),'method'));
+    parent.append(entry);
+  }
+  for (const candidate of queued??[]) {
+    const entry=el('article',null,'release-entry');
+    const identity=identityFor(candidate);
+    if (candidate.aheadBuildset) checkLink(identity,candidate.aheadBuildset,'Open preceding check');
+    entry.append(identity,el('p',candidate.aheadBuildset?'Queued behind the preceding release check.':'Queued for Zuul to assign release jobs.','method'));
+    parent.append(entry);
+  }
+  if (queue.partial || !queued) parent.append(el('p','Release queue coverage is incomplete for this sample.','method'));
+  if (valid(queue.slots?.inUse) && valid(queue.slots?.max)) {
+    parent.append(el('p','Shared build slots in use across CI · '+number(queue.slots.inUse)+' of '+number(queue.slots.max),'method release-capacity'));
+  } else {
+    parent.append(el('p','Shared build-slot occupancy unavailable.','method release-capacity'));
+  }
 }
 function programmePanel(parent,scope,report) {
   parent.replaceChildren();
@@ -521,7 +738,8 @@ function start() {
   const search=new URLSearchParams(location.search);
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
-  let report,links={},lastFailure='',busy=false;
+  let report,links={},linksSample=null,lastFailure='',busy=false;
+  let requestedSection=['#production','#release-queue','#cutouts','#programme'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   function render(){
     if(!report)return;
@@ -553,6 +771,9 @@ function start() {
       const opt=el('option',v.label);opt.value=key;opt.selected=currentPeriod===key;select.append(opt);
     }
     programmePanel(ui('programme'),scope,report);
+    releaseQueuePanel(ui('release-queue'),report,currentScope,links);
+    deploymentPanel(ui('production'),report,currentScope,links);
+    cutoutPanel(ui('cutouts'),report,currentScope);
     const cards=ui('summary');cards.replaceChildren();
     summary(cards,number(scope.completed),'Completed',number(scope.started)+' started in period');
     summary(cards,number(scope.wip),'Work in progress',number(scope.inReview)+' in review now');
@@ -562,6 +783,10 @@ function start() {
     ui('block-note').textContent='Current snapshot · '+stamp(report.generatedAt)+' UTC';
     for(const [id,fn] of Object.entries({diagnostics:diagnosticsPanel,'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
       const panel=ui(id);panel.replaceChildren();fn(panel,scope,report,links);
+    }
+    if (requestedSection && !ui(requestedSection).hidden) {
+      const target=ui(requestedSection);requestedSection=null;
+      requestAnimationFrame(()=>target.scrollIntoView({block:'start'}));
     }
   }
   async function refresh(){
@@ -579,6 +804,13 @@ function start() {
       }
       if(!response.ok)throw Error('The reporting document could not be loaded (HTTP '+response.status+').');
       report=readDocument(await response.json());lastFailure='';render();
+      const sample=report.generatedAt;
+      if (sample!==linksSample) {
+        linksSample=sample;
+        fetchInstallationLinks(location.href).then(value=>{
+          if (linksSample===sample && report && JSON.stringify(value)!==JSON.stringify(links)) {links=value;render();}
+        }).catch(()=>{if (linksSample===sample) linksSample=null;});
+      }
     }catch(error){
       lastFailure=error?.name==='AbortError'?'The report request timed out.':error.message || 'The report request failed.';
       if(report){lastFailure+=' Showing the last loaded sample.';render();}
@@ -590,10 +822,6 @@ function start() {
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
   window.addEventListener('storage',e=>{if(e.key==='fn.authToken')refresh();});
   setInterval(()=>{if(!document.hidden)refresh();},60000);
-  // A deployment may publish its native CI address in this same-origin static file.
-  fetch('./links.json',{credentials:'omit',cache:'no-cache',redirect:'error'}).then(async response=>{
-    if(response.ok){links=await response.json();if(report)render();}
-  }).catch(()=>{});
   refresh();
 }
 if(typeof document!=='undefined')start();
