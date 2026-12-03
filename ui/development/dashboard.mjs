@@ -305,8 +305,7 @@ function publisherPanel(parent,report,scope,links) {
     if (run.historyComplete===true) {
       if (valid(run.awaitingFirstSeconds)) add('awaiting first worker',run.awaitingFirstSeconds);
       else add('before first worker',run.firstWorkerSeconds);
-      add('worker time',run.workerSeconds);
-      if (valid(run.betweenSeconds)) add('between or after attempts',run.betweenSeconds);
+      if (valid(run.fromFirstWorkerSeconds)) add(run.endedAt?'from first worker to workflow finish':'since first worker started',run.fromFirstWorkerSeconds);
     }
     entry.append(totals);
     if (run.historyComplete!==true) entry.append(el('p','Attempt history is incomplete for this run.','method'));
@@ -316,13 +315,13 @@ function publisherPanel(parent,report,scope,links) {
       const repeated=number(run.retryAttempts)+' repeat '+(run.retryAttempts===1?'attempt':'attempts');
       details.append(el('summary',number(attempts.length)+' observed attempts · '+number(run.failedAttempts)+' failed · '+repeated));
       const clock=value=>Number.isFinite(Date.parse(value))?new Date(value).toISOString().slice(11,19):'—';
-      table(details,[['Job / task'],['Outcome'],['Started UTC'],['Ended UTC']],
-        attempts.map(a=>[a.job+' · #'+a.id,pretty(a.state),clock(a.startedAt),clock(a.endedAt)]),'Original publisher attempts');
+      table(details,[['Job / task'],['Outcome'],['Started UTC']],
+        attempts.map(a=>[a.job+' · #'+a.id,pretty(a.state),clock(a.startedAt)]),'Original publisher attempts');
       entry.append(details);
     }
     parent.append(entry);
   }
-  parent.append(el('p','Worker time sums individual attempts. Repeats count additional task IDs under the same job name. The other intervals include dependency waits and time until a retry.','panel-note'));
+  parent.append(el('p','Time after the first worker includes execution and later waits. Exact worker stop times are unavailable from this source. Repeats count additional task IDs under the same job name.','panel-note'));
 }
 
 function deploymentPanel(parent,report,scope,links) {
