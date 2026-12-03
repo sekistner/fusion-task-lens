@@ -256,3 +256,14 @@ test('service availability keeps incomplete HTTP coverage and elapsed Pod readin
   assert.equal(availabilityLogsHref('https://user@metrics.example/d/svc/availability',7),null);
   assert.equal(availabilityLogsHref('https://metrics.example/d/svc/availability'),null);
 });
+
+test('current mission admission keeps confirmed blockers separate from dated refusals', async () => {
+  const {missionQueueFacts} = await import('./development/dashboard.mjs');
+  const item = {id:'T-42',state:'confirmed',reason:'feature-not-implementable',refusedAt:'2026-03-08T10:39:36Z',featureId:'F-EXAMPLE',featureStatus:'blocked'};
+  const observed = {id:'T-43',state:'observed',reason:'missing-slice',refusedAt:'2026-03-08T10:40:00Z'};
+  const source = {confirmed:3,observedOnly:1,items:[item,observed]};
+  assert.deepEqual(missionQueueFacts(source),{confirmed:3,observedOnly:1,total:4,items:[{...item,label:'Feature cannot enter implementation'},{...observed,label:'Slice missing'}]});
+  for(const sample of [undefined,{}, {...source,items:[]}, {...source,items:[item,item]}, {...source,confirmed:0},
+    {...source,items:[{...item,id:'(invalid)'}]}, {...source,items:[{...item,refusedAt:'yesterday'}]},
+    {...source,items:[{...item,state:'maybe'}]}, {...source,items:[{...item,reason:'unverified'}]}]) assert.equal(missionQueueFacts(sample),null);
+});
