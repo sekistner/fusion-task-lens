@@ -1,10 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
+import { clearLegacyReport, fetchReport, buildsetHref, cardHref, duration, periods, readDocument, programmeRecord, preciseDuration, blockedTimeRows } from './development/dashboard.mjs';
 
 const generatedAt='2026-04-08T10:00:00Z', windowStart='2026-04-01T10:00:00Z';
 const scopes={project:{wip:3}};
 const sample={schema:'development-kpis/v1',generatedAt,windowStart,scopes};
+
+test('read a private report over the network and remove only its earlier Cache Storage entry', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({url, options});
+    return new Response(null, {status: options.headers.Authorization ? 200 : 401});
+  });
+  assert.equal((await fetchReport('example-session')).status, 200);
+  assert.equal((await fetchReport(null)).status, 401);
+  assert.deepEqual(calls.map(call => call.url), ['/api/development/report', '/api/development/report']);
+  assert.equal(calls[0].options.cache, 'no-store');
+  assert.equal(calls[0].options.credentials, 'same-origin');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer example-session');
+  assert.equal(calls[1].options.headers.Authorization, undefined);
+
+  const deleted = [];
+  const storage = {
+    keys: async () => ['first', 'second'],
+    open: async name => ({delete: async (url, options) => deleted.push({name, url, options})}),
+  };
+  await clearLegacyReport('https://fusion.example/development/?scope=project', storage);
+  assert.deepEqual(deleted, ['first', 'second'].map(name => ({
+    name, url: 'https://fusion.example/development/report', options: {ignoreSearch:true, ignoreVary:true},
+  })));
+});
 
 test('show measured hold causes in descending order only when they account for the selected blocked stage', () => {
   const external = {key:'external', label:'External dependency', seconds:1800, cards:1};

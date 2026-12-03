@@ -43,6 +43,22 @@ function pretty(value) {
   return clean ? clean[0].toUpperCase()+clean.slice(1) : 'Unspecified';
 }
 
+export function fetchReport(token, signal) {
+  const headers = {Accept:'application/json'};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  // The stock service worker passes this non-allowlisted API path to the network.
+  return fetch('/api/development/report', {headers, credentials:'same-origin', cache:'no-store', redirect:'error', signal});
+}
+
+export async function clearLegacyReport(pageUrl, storage = globalThis.caches) {
+  if (!storage) return;
+  const url = new URL('./report', pageUrl).href;
+  await Promise.all((await storage.keys()).map(async name => {
+    const cache = await storage.open(name);
+    await cache.delete(url, {ignoreSearch:true, ignoreVary:true});
+  }));
+}
+
 export function readDocument(payload) {
   const report = typeof payload?.content === 'string' ? JSON.parse(payload.content) : null;
   if (report?.schema !== 'development-kpis/v1' || !report.scopes?.project ||
@@ -401,6 +417,8 @@ function coveragePanel(parent,scope,report) {
 }
 
 function start() {
+  // Remove only the original report from any cache, even when the session has ended.
+  clearLegacyReport(location.href).catch(() => {});
   const ui=id=>document.getElementById(id);
   const search=new URLSearchParams(location.search);
   let currentScope=search.get('scope')||'project';
@@ -456,9 +474,7 @@ function start() {
       // Fusion 0.77's first-party dashboard uses this same-origin local-storage session key.
       let token;
       try{token=localStorage.getItem('fn.authToken');}catch{}
-      const headers={Accept:'application/json'};
-      if(token)headers.Authorization='Bearer '+token;
-      const response=await fetch('./report',{headers,credentials:'same-origin',cache:'no-store',redirect:'error',signal:abort.signal});
+      const response=await fetchReport(token,abort.signal);
       if(response.status===401||response.status===403){
         report=undefined;ui('dashboard').hidden=true;ui('signed-out').hidden=false;ui('report-link').hidden=true;
         ui('subtitle').textContent='This report uses your Fusion sign-in.';ui('footer-time').textContent='';notice('');return;
