@@ -70,13 +70,25 @@ export function fetchReport(token, signal) {
   return fetch('/api/development/report', {headers, credentials:'same-origin', cache:'no-store', redirect:'error', signal});
 }
 
-export async function clearLegacyReport(pageUrl, storage = globalThis.caches) {
+async function forgetEntry(url, options, storage) {
   if (!storage) return;
-  const url = new URL('./report', pageUrl).href;
   await Promise.all((await storage.keys()).map(async name => {
     const cache = await storage.open(name);
-    await cache.delete(url, {ignoreSearch:true, ignoreVary:true});
+    await cache.delete(url, options);
   }));
+}
+
+export function clearLegacyReport(pageUrl, storage = globalThis.caches) {
+  return forgetEntry(new URL('./report',pageUrl).href,{ignoreSearch:true,ignoreVary:true},storage);
+}
+
+export async function fetchInstallationLinks(pageUrl, storage = globalThis.caches, request = fetch) {
+  const url = new URL('./links.json',pageUrl).href;
+  // Stock Fusion checks Cache Storage before fetching JSON assets, even with no-store.
+  await forgetEntry(url,{ignoreVary:true},storage);
+  const response = await request(url,{credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
+  if (!response.ok) throw Error('Installation links unavailable');
+  return response.json();
 }
 
 export function readDocument(payload) {
@@ -628,7 +640,7 @@ function start() {
   const search=new URLSearchParams(location.search);
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
-  let report,links={},lastFailure='',busy=false;
+  let report,links={},linksSample=null,lastFailure='',busy=false;
   let requestedSection=['#production','#release-queue','#cutouts','#programme'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   function render(){
@@ -694,6 +706,13 @@ function start() {
       }
       if(!response.ok)throw Error('The reporting document could not be loaded (HTTP '+response.status+').');
       report=readDocument(await response.json());lastFailure='';render();
+      const sample=report.generatedAt;
+      if (sample!==linksSample) {
+        linksSample=sample;
+        fetchInstallationLinks(location.href).then(value=>{
+          if (linksSample===sample && report && JSON.stringify(value)!==JSON.stringify(links)) {links=value;render();}
+        }).catch(()=>{if (linksSample===sample) linksSample=null;});
+      }
     }catch(error){
       lastFailure=error?.name==='AbortError'?'The report request timed out.':error.message || 'The report request failed.';
       if(report){lastFailure+=' Showing the last loaded sample.';render();}
@@ -705,10 +724,6 @@ function start() {
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
   window.addEventListener('storage',e=>{if(e.key==='fn.authToken')refresh();});
   setInterval(()=>{if(!document.hidden)refresh();},60000);
-  // A deployment may publish its native CI address in this same-origin static file.
-  fetch('./links.json',{credentials:'omit',cache:'no-cache',redirect:'error'}).then(async response=>{
-    if(response.ok){links=await response.json();if(report)render();}
-  }).catch(()=>{});
   refresh();
 }
 if(typeof document!=='undefined')start();
