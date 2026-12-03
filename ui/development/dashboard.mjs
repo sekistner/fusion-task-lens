@@ -1001,6 +1001,57 @@ function diagnosticsPanel(parent,scope,report) {
   if (valid(ctl?.threads)) measure(host,'Controller container threads now',number(ctl.threads));
 }
 
+function cardLimitsPanel(parent, scope, report) {
+  const limits = scope.diagnostics?.cardLimits;
+  if (!limits) {
+    parent.append(el('p','Card-limit measurements are unavailable for this period.','empty'));
+    return;
+  }
+  const active = limits.active;
+  const rate = active?.cards > 0 ? number(active.stopped)+' of '+units(active.cards,'card')+
+    ' with a recorded session start hit a hard limit ('+pct(100*active.stopped/active.cards)+').' : null;
+  measure(parent, 'Hard stops', units(limits.hard, 'stop')+' across '+units(limits.cards, 'card'), rate);
+  measure(parent, 'Soft warnings', number(limits.soft));
+  if (limits.hard) {
+    const cell = (primary, note) => {
+      const box = el('div', null, 'limit-cell');
+      box.append(primary instanceof Node ? primary : el('span',primary));
+      if (note) box.append(el('small',note));
+      return box;
+    };
+    const recent = array(limits.recent);
+    heading(parent, 'Recent hard stops', recent.length < limits.hard ? recent.length+' of '+limits.hard : '');
+    table(parent, [['Card / stop (UTC)'],['Counted tokens'],['Limit at first observation'],['Largest token contributor'],['Last recorded session']], recent.map(hit => {
+      const charge = hit.charge, top = charge?.largest, session = hit.session;
+      return [
+        cell(anchor(hit.id,report.projectId), stamp(hit.at)+(valid(hit.retries) ? ' · '+units(hit.retries,'recorded retry','recorded retries') : '')),
+        cell(number(charge?.total), charge ? number(charge.input)+' input · '+number(charge.output)+' output · '+number(charge.writes)+' cache writes' : ''),
+        cell(number(hit.budget?.limit), hit.budget ? pretty(hit.budget.source)+' · seen '+stamp(hit.observedAt)+' UTC' : ''),
+        cell(top?.model || 'Unknown', top ? [top.provider,number(top.tokens)+' tokens ('+pct(100*top.tokens/charge.total)+')'].filter(Boolean).join(' · ') : ''),
+        cell(session?.model || 'Unknown', session ? [session.provider,pretty(session.stage),stamp(session.at)+' UTC'].filter(Boolean).join(' · ') : ''),
+      ];
+    }), 'Recent card budget stops and supporting evidence');
+    parent.append(el('p','Token totals cover the card through the stop. Cache reads are excluded. The last session shows which model started most recently on the card.','panel-note'));
+    const groups = array(limits.bySession);
+    if (groups.length) {
+      const detail = el('details');
+      detail.append(el('summary','Hard stops by last recorded session'+(groups.length < limits.groups ? ' ('+groups.length+' of '+limits.groups+' groups)' : '')));
+      table(detail,[['Provider'],['Model'],['Stage'],['Hard stops','numeric']],groups.map(g=>[
+        g.provider || 'Unknown',g.model || 'Unknown',pretty(g.stage),number(g.hits),
+      ]),'Observed hard stops grouped by last session');
+      parent.append(detail);
+    }
+  }
+  if (array(limits.days).length) {
+    const detail = el('details');
+    detail.append(el('summary','Days with observed alerts'));
+    table(detail,[['Date (UTC)'],['Soft warnings','numeric'],['Hard stops','numeric']],
+      limits.days.map(d=>[d.date,number(d.soft),number(d.hard)]),'Dated budget events within the selected period');
+    parent.append(detail);
+  }
+  parent.append(el('p','Each dated warning or stop counts once. Alerts cleared between five-minute observations can be missed.','panel-note'));
+}
+
 function reviewPanel(parent,scope) {
   heading(parent,'Review time by model');
   const rows=array(scope.reviews);
@@ -1084,7 +1135,7 @@ function start() {
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
   let report,links={},linksSample=null,lastFailure='',busy=false;
-  let requestedSection=['#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme','#availability','#publisher'].includes(location.hash)?location.hash.slice(1):null;
+  let requestedSection=['#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme','#availability','#publisher','#card-limits'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   function render(){
     if(!report)return;
@@ -1129,7 +1180,7 @@ function start() {
     summary(cards,duration(scope.cycleP50Seconds),'Median cycle time',duration(scope.leadP50Seconds)+' median lead time');
     ui('timing-note').textContent=period.label+' · UTC';
     ui('block-note').textContent='Current snapshot · '+stamp(report.generatedAt)+' UTC';
-    for(const [id,fn] of Object.entries({diagnostics:diagnosticsPanel,'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
+    for(const [id,fn] of Object.entries({diagnostics:diagnosticsPanel,'limit-panel':cardLimitsPanel,'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
       const panel=ui(id);panel.replaceChildren();fn(panel,scope,report,links);
     }
     if (requestedSection && !ui(requestedSection).hidden) {
