@@ -870,6 +870,48 @@ function availabilityPanel(parent,report,links) {
   if (source) parent.append(external('Inspect external health checks in Grafana',source));
 }
 
+const missionReasons = {
+  'missing-mission':'Mission missing', 'missing-milestone':'Milestone missing', 'missing-slice':'Slice missing',
+  'missing-feature':'Feature missing', 'mission-not-active':'Mission inactive', 'milestone-not-active':'Milestone inactive',
+  'slice-not-active':'Slice inactive', 'feature-not-implementable':'Feature cannot enter implementation',
+  'plan-not-approved':'Plan needs approval'
+};
+export function missionQueueFacts(data) {
+  if (!data || !count(data.confirmed) || !count(data.observedOnly) || !array(data.items).length) return null;
+  const ids=new Set(), items=[];
+  let confirmed=0;
+  for (const row of data.items) {
+    if (!row || !cardId(row.id) || ids.has(row.id) || !['confirmed','observed'].includes(row.state) ||
+        !Object.hasOwn(missionReasons,row.reason) || typeof row.refusedAt!=='string' || !Number.isFinite(Date.parse(row.refusedAt))) return null;
+    if (row.state==='confirmed') confirmed++;
+    ids.add(row.id);
+    items.push({...row,label:missionReasons[row.reason]});
+  }
+  if (confirmed>data.confirmed || items.length-confirmed>data.observedOnly) return null;
+  return {confirmed:data.confirmed,observedOnly:data.observedOnly,total:data.confirmed+data.observedOnly,items};
+}
+function missionQueueDetails(parent,scope,report) {
+  const data=missionQueueFacts(scope.diagnostics?.missionQueue);
+  if (!data) return;
+  const section=el('section',null,'mission-admission');
+  section.setAttribute('aria-label','Mission admission');
+  heading(section,'Mission admission',number(data.confirmed)+' confirmed blocked');
+  const notes=[];
+  if (data.observedOnly) notes.push(number(data.observedOnly)+' with only a recorded refusal');
+  if (data.total>data.items.length) notes.push('Showing '+number(data.items.length)+' of '+number(data.total)+' cards');
+  if (notes.length) section.append(el('p',notes.join(' · '),'panel-note'));
+  const list=el('ul');
+  for (const row of data.items) {
+    const item=el('li'),reason=el('span',row.label);
+    reason.append(el('small',row.state==='confirmed'?'Confirmed at this sample':'Latest observed refusal'));
+    const evidence=el('span');
+    if (typeof row.featureId==='string' && typeof row.featureStatus==='string') evidence.append(el('small',row.featureId+' · '+row.featureStatus));
+    const refusal=el('small','Scheduler refusal '),when=el('time',stamp(row.refusedAt)+' UTC');
+    when.dateTime=row.refusedAt;when.title=row.refusedAt;refusal.append(when);evidence.append(refusal);
+    item.append(anchor(row.id,report.projectId),reason,evidence);list.append(item);
+  }
+  section.append(list);parent.append(section);
+}
 function bottleneckSummary(parent,scope,report,scopeKey,period,links,stale) {
   parent.replaceChildren();parent.hidden=!scope.diagnostics;
   if(parent.hidden) return;
@@ -890,6 +932,7 @@ function bottleneckSummary(parent,scope,report,scopeKey,period,links,stale) {
     history.insertBefore(comparisons,history.lastElementChild);
   }
   grid.append(current,history);parent.append(head,grid);
+  missionQueueDetails(parent,scope,report);
   const sources=el('div',null,'finding-sources'),zuul=zuulBuildsetBase(links?.zuulBuildsetBase);
   for(const [text,href] of [['Live CI queue',zuul && new URL('../status',zuul).href],['Controller in Grafana',grafanaHref(links?.controllerDashboardUrl)],['Host pressure in Grafana',grafanaHref(links?.hostDashboardUrl)]]){
     if(!href) continue;
