@@ -100,3 +100,8 @@ details{margin-top:.7rem}summary{cursor:pointer;color:var(--accent);font-size:.8
 .comparison-row progress::-webkit-progress-bar{background:#e5ecea}.comparison-row progress::-webkit-progress-value{background:#427c71}.comparison-row progress::-moz-progress-bar{background:#427c71}
 .finding-sources{display:flex;flex-wrap:wrap;gap:.42rem 1.4rem;padding:.54rem 1.3rem;border-top:1px solid var(--line);font-size:.83rem}
 @media(max-width:44rem){.finding-grid{grid-template-columns:1fr}.finding+.finding{border-left:0;border-top:1px solid var(--line)}.finding{padding:.95rem 1rem}.finding-heading,.finding-sources{padding-inline:1rem}}
+
+.availability-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem 2rem;margin:.9rem 0}
+.availability-grid h3{margin:0 0 .25rem;font-size:.95rem}.availability-grid p{margin:.25rem 0}
+.availability-value{display:block;color:var(--ink);font-size:1.55rem;font-variant-numeric:tabular-nums}
+@media(max-width:44rem){.availability-grid{grid-template-columns:1fr}}
