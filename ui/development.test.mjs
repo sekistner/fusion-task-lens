@@ -106,3 +106,13 @@ test('link measured buildsets only to the configured native CI view',()=>{
   assert.equal(buildsetHref(base,'../jobs'),null);
   assert.equal(buildsetHref('',id),null);
 });
+test('waiting candidates have a source and queue identity before a buildset exists', async () => {
+  const { waitingReleasesFor } = await import('./development/dashboard.mjs');
+  const candidate = {queueId:'a'.repeat(32),source:'b'.repeat(40),enqueuedAt:'2026-12-03T04:07:00Z',
+    cards:[{id:'CC-91',scope:'assay'}],aheadBuildset:'c'.repeat(32)};
+  const queue={available:true,checks:[],waitingCandidates:[candidate]};
+  assert.deepEqual(waitingReleasesFor(queue,'assay'),[candidate]);
+  assert.deepEqual(waitingReleasesFor(queue,'zamler'),[]);
+  assert.deepEqual(waitingReleasesFor({available:true,checks:[]},'project'),[]);
+  assert.equal(waitingReleasesFor({...queue,waitingCandidates:[{...candidate,queueId:'invalid'}]},'project'),null);
+});

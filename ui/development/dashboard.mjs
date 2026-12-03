@@ -44,6 +44,14 @@ export function releaseChecksFor(queue, scope) {
   }
   return queue.checks.filter(check=>scope==='project' || check.cards.some(card=>card?.scope===scope));
 }
+export function waitingReleasesFor(queue, scope) {
+  if (queue?.available!==true) return null;
+  const rows=queue.waitingCandidates??[];
+  if (!Array.isArray(rows) || rows.some(row=>!row || !/^[a-f0-9]{32}$/.test(row.queueId) ||
+      !/^[a-f0-9]{40}$/.test(row.source) || !Array.isArray(row.cards) || !Number.isFinite(Date.parse(row.enqueuedAt)) ||
+      (row.aheadBuildset!=null && !/^[a-f0-9]{32}$/.test(row.aheadBuildset)))) return null;
+  return rows.filter(row=>scope==='project' || row.cards.some(card=>card?.scope===scope));
+}
 
 const stamp = (value, fmt = utcFormat) => typeof value === 'string' && Number.isFinite(Date.parse(value))
   ? fmt.format(new Date(value)) : '—';
@@ -177,28 +185,37 @@ function releaseQueuePanel(parent, report, scope, links) {
   parent.hidden=!queue;
   if (!queue) return;
   const checks=releaseChecksFor(queue,scope);
+  const queued=waitingReleasesFor(queue,scope);
   const top=el('div',null,'release-head');
   top.append(el('h2','Live release queue'));
   if (queue.observedAt) top.append(el('small','Observed '+stamp(queue.observedAt)+' UTC','method'));
   parent.append(top);
-  if (!checks || !checks.length) {
+  if (!checks || (!checks.length && !queued?.length)) {
     const empty=scope==='project'?'No active candidate release.':'No active release is linked to an integrated card in this scope.';
-    parent.append(el('p',checks?empty:'The release queue was unavailable at this sample.','empty'));
+    parent.append(el('p',!checks?'The release queue was unavailable at this sample.':
+      queue.partial || !queued?'Release queue coverage is incomplete for this sample.':empty,'empty'));
     return;
+  }
+  function identityFor(candidate) {
+    const identity=el('div',null,'release-identity');
+    for (const card of candidate.cards) {
+      if (cardId(card?.id) && (scope==='project' || card.scope===scope)) identity.append(anchor(card.id,report.projectId));
+    }
+    identity.append(el('code',candidate.source.slice(0,8)));
+    const elapsed=(Date.parse(queue.observedAt)-Date.parse(candidate.enqueuedAt))/1000;
+    if (valid(elapsed)) identity.append(el('span',duration(elapsed)+' since admission','method'));
+    return identity;
+  }
+  function checkLink(parent,uuid,label) {
+    const href=buildsetHref(links?.zuulBuildsetBase,uuid);
+    if (href) {
+      const link=el('a',label);link.href=href;link.target='_blank';link.rel='noopener noreferrer';parent.append(link);
+    }
   }
   for (const check of checks) {
     const entry=el('article',null,'release-entry');
-    const identity=el('div',null,'release-identity');
-    const cards=check.cards.filter(card=>cardId(card?.id) && (scope==='project' || card.scope===scope));
-    for (const card of cards) identity.append(anchor(card.id,report.projectId));
-    identity.append(el('code',check.source.slice(0,8)));
-    const elapsed=(Date.parse(queue.observedAt)-Date.parse(check.enqueuedAt))/1000;
-    if (valid(elapsed)) identity.append(el('span',duration(elapsed)+' since admission','method'));
-    const href=buildsetHref(links?.zuulBuildsetBase,check.uuid);
-    if (href) {
-      const link=el('a','Open '+number(check.total)+'-job check');link.href=href;
-      link.target='_blank';link.rel='noopener noreferrer';identity.append(link);
-    }
+    const identity=identityFor(check);
+    checkLink(identity,check.uuid,'Open '+number(check.total)+'-job check');
     entry.append(identity);
     const states=el('div',null,'release-states');
     const waiting=check.waitingForSlots+check.waitingForDependencies+check.waitingForOther;
@@ -216,6 +233,14 @@ function releaseQueuePanel(parent, report, scope, links) {
     if (waits.length) entry.append(el('p',waits.join(' · '),'method'));
     parent.append(entry);
   }
+  for (const candidate of queued??[]) {
+    const entry=el('article',null,'release-entry');
+    const identity=identityFor(candidate);
+    if (candidate.aheadBuildset) checkLink(identity,candidate.aheadBuildset,'Open preceding check');
+    entry.append(identity,el('p',candidate.aheadBuildset?'Queued behind the preceding release check.':'Queued for Zuul to assign release jobs.','method'));
+    parent.append(entry);
+  }
+  if (queue.partial || !queued) parent.append(el('p','Release queue coverage is incomplete for this sample.','method'));
   if (valid(queue.slots?.inUse) && valid(queue.slots?.max)) {
     parent.append(el('p','Shared build slots in use across CI · '+number(queue.slots.inUse)+' of '+number(queue.slots.max),'method release-capacity'));
   } else {
