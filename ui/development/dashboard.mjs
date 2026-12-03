@@ -333,7 +333,14 @@ function qualityPanel(parent,scope,report,links) {
         number(build.retryAttempts)+' retries',number(build.retryLimitAttempts)+' retry limits',
         duration(build.workerSeconds)+' worker time',duration(build.retryWorkerSeconds)+' on retries'
       ].join(' · ');
-      row.append(el('p',facts,'method'));details.append(row);
+      row.append(el('p',facts,'method'));
+      if (array(build.votingFailures).length) {
+        const more=build.votingFailureCount>build.votingFailures.length?' · '+number(build.votingFailureCount-build.votingFailures.length)+' more':'';
+        row.append(el('p','Failed voting jobs · '+build.votingFailures.join(', ')+more,'method'));
+      }
+      const t=build.timeline;
+      if (t) row.append(el('p',number(t.peakJobs)+' peak parallel jobs · '+preciseDuration(t.activeSeconds)+' with a running job · '+preciseDuration(t.idleSeconds)+' with no observed job running'+(t.lastJob?' · last to finish '+t.lastJob:''),'method'));
+details.append(row);
     }
     details.append(el('p','Worker time adds elapsed time from individual attempts, including overlapping jobs.','panel-note'));
     parent.append(details);
@@ -341,6 +348,92 @@ function qualityPanel(parent,scope,report,links) {
   externalTiming(parent,'Integration to protected main',scope.promotion);
   parent.append(el('p','CI and promotion timing are measured separately and can overlap card stages.','panel-note'));
 }
+const pressureSignals = [
+  ['controllerCpu','Controller main thread','p90','% of one core','Inspect controller work during slow board or tool calls.'],
+  ['cpuThrottled','Controller CPU throttling','p90','% of periods','Check the container CPU limit alongside main-thread use.'],
+  ['cpuWait','Host CPU wait','p90','% of time','Check which workers compete for runnable CPU.'],
+  ['memoryAvailable','Host memory available','p10','% of RAM','Compare headroom with memory stalls.'],
+  ['memoryWait','Host memory stalls','p90','% of time','Inspect reclaim and competing working sets.'],
+  ['ioWait','Host I/O stalls','p90','% of time','Match stalls to CI or database activity.'],
+  ['diskQueue','Busiest physical disk','p90','requests in flight','Inspect the device and concurrent readers or writers.'],
+  ['retransmits','Host TCP retransmissions','p90','% of sent segments','Check network loss during slow fetches or provider calls.'],
+  ['dbLocks','Database lock waits','p90','waiting backends','Inspect transaction and lock duration.']
+];
+
+function diagnosticsPanel(parent,scope,report) {
+  const d=scope.diagnostics;
+  parent.parentElement.hidden=!d;
+  if (!d) return;
+  const ci=scope.ci || {}, task=d.usage?.task, tool=d.usage?.tool, hb=d.usage?.heartbeat;
+  const builds=array(ci.recentBuildsets).filter(b=>b.available && ['FAILURE','RETRY_LIMIT','TIMED_OUT','POST_FAILURE','NODE_FAILURE'].includes(b.result));
+  const failures=[...new Set(builds.flatMap(b=>array(b.votingFailures)))];
+  if (failures.length) {
+    heading(parent,'Investigate failed voting jobs');
+    const line=el('p',failures.join(', ')+'. ');
+    const link=el('a','Inspect sampled buildsets');link.href='#recent-ci';
+    link.addEventListener('click',()=>{const details=document.getElementById('recent-ci');if(details)details.open=true;});
+    line.append(link);parent.append(line);
+  } else if (scope.blocked>0) {
+    heading(parent,'Inspect waiting cards');
+    parent.append(el('p',number(scope.blocked)+' cards currently have a recorded hold. Check the owners and dependencies in Waiting work.'));
+  } else {
+    heading(parent,'Compare delivery time and resource pressure');
+  }
+  const waits=Object.entries(d.waitReasons || {}).filter(([,n])=>valid(n)&&n>0).sort((a,b)=>b[1]-a[1]);
+  if (waits.length) parent.append(el('p',waits.map(([reason,n])=>reason+' '+number(n)).join(' · '),'panel-note'));
+  const detail=(label)=>{
+    const box=el('details');box.append(el('summary',label));parent.append(box);return box;
+  };
+  if (ci.pairedSamples) {
+    measure(parent,'CI median before / after first job',preciseDuration(ci.pairedFirstStartP50Seconds)+' / '+preciseDuration(ci.afterFirstStartP50Seconds),
+      number(ci.pairedSamples)+' completed buildsets with both endpoints. Later gaps are included in the second interval.');
+  }
+  const jobs=d.liveCi;
+  if (jobs) {
+    measure(parent,'CI jobs at this observation',number(jobs.running)+' running · '+number(jobs.semaphore)+' waiting for a semaphore',
+      number(jobs.items)+' live items · '+number(jobs.dependencies)+' waiting on dependencies · '+number(jobs.nodes)+' waiting for nodes · '+number(jobs.paused)+' paused · '+number(jobs.other)+' other pending.');
+    if (array(jobs.semaphores).length) parent.append(el('p','Most contested semaphores · '+jobs.semaphores.map(s=>s.name+' ('+number(s.jobs)+' jobs)').join(', '),'panel-note'));
+  } else parent.append(el('p','Current CI job states are unavailable.','method'));
+  measure(parent,'Peak cards in active stages',number(d.peakActiveCards),duration(d.activeWallSeconds)+' with at least one card planning, implementing or in review. The project currently has '+number(report.controller?.projectSlotLimit)+' configured slots.');
+  const workers=report.controller?.workers;
+  if (workers) measure(parent,'Fusion worker pods now · all projects',number(workers.running)+' running · '+number(workers.pending)+' pending',
+    number(workers.unschedulable)+' pending placement · '+number(workers.terminating)+' terminating · '+number(workers.other)+' in other phases.');
+  else parent.append(el('p','Current Fusion worker-pod counts are unavailable.','method'));
+  const readings=d.pressure?.readings;
+  if (valid(readings?.controllerCpu?.value) && valid(readings?.ioWait?.value)) {
+    measure(parent,'Controller main thread / host I/O stalls',pct(readings.controllerCpu.value)+' / '+pct(readings.ioWait.value),
+      '90th percentile across sampled 15-minute intervals during scoped activity.');
+  }
+  const model=detail('Token throughput and tool time');
+  if (task) {
+    const n=task.buckets;
+    measure(model,'Recorded task output',n ? number(task.output)+' tokens' : '—',
+      number(n)+' task/model buckets wholly inside this window · '+number(task.excluded)+' overlapping or incomplete records excluded.');
+    if (n) measure(model,'Recorded input / cache reads',number(task.input)+' / '+number(task.cached)+' tokens');
+    measure(model,'Effective task output rate',valid(task.outputPerSecond)?number(task.outputPerSecond)+' tokens/s':'—',
+      number(task.timed)+' buckets with one recorded model session on a card created in this period. Time runs from session start to final usage accounting, including tools and waits. Provider decoding speed and first-token latency are unavailable.');
+    if (array(task.models).length) table(model,[['Observed model'],['Samples','numeric'],['Effective output tokens/s','numeric']],
+      task.models.map(m=>[m.model,number(m.samples),number(m.outputPerSecond)]),'Task throughput by sampled model');
+  } else model.append(el('p','Task token telemetry is unavailable.','empty'));
+  if (hb?.samples) measure(model,'Heartbeat output rate',number(hb.outputPerSecond)+' tokens/s',number(hb.samples)+' timed completed heartbeat runs. Project totals include runs without a card.');
+  if (tool) {
+      measure(model,'Summed tool time',preciseDuration(tool.seconds),number(tool.timed)+' timed terminal events of '+number(tool.events)+' · '+number(tool.errors)+' tool errors. Concurrent calls each contribute their duration.');
+      if (tool.slowestByTotal) measure(model,'Most measured tool time',tool.slowestByTotal.name+' · '+preciseDuration(tool.slowestByTotal.seconds));
+  } else model.append(el('p','Tool timing is unavailable.','empty'));
+  const host=detail('Shared controller host pressure');
+  if (d.pressure?.available && d.pressure.activeBins) {
+    const rows=pressureSignals.map(([key,label,percentile,unit,check])=>{
+      const r=d.pressure.readings?.[key];
+      return [label,valid(r?.value)?number(r.value)+' '+unit+' ('+percentile+')':'—',valid(r?.extreme)?number(r.extreme)+' · '+stamp(r.endAt)+' UTC':'—',number(r?.samples)+' / '+number(d.pressure.activeBins),check];
+    });
+    table(host,[['Signal'],['Observation'],['Worst interval ending'],['Intervals','numeric'],['Next check']],rows,'Resource pressure during scoped activity');
+    host.append(el('p','15-minute intervals that overlapped an active card stage or a completed CI run. These readings cover the shared Fusion controller host. Other workloads can contribute.','panel-note'));
+  } else host.append(el('p',d.pressure?.available?'No active intervals in this window.':'Host pressure telemetry is unavailable.','empty'));
+  const ctl=report.controller;
+  if (valid(ctl?.memoryBytes) && valid(ctl?.memoryLimitBytes)) measure(host,'Controller memory now',number(ctl.memoryBytes/2**30)+' / '+number(ctl.memoryLimitBytes/2**30)+' GiB');
+  if (valid(ctl?.threads)) measure(host,'Controller container threads now',number(ctl.threads));
+}
+
 function reviewPanel(parent,scope) {
   heading(parent,'Review time by model');
   const rows=array(scope.reviews);
@@ -462,7 +555,7 @@ function start() {
     summary(cards,duration(scope.cycleP50Seconds),'Median cycle time',duration(scope.leadP50Seconds)+' median lead time');
     ui('timing-note').textContent=period.label+' · UTC';
     ui('block-note').textContent='Current snapshot · '+stamp(report.generatedAt)+' UTC';
-    for(const [id,fn] of Object.entries({'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
+    for(const [id,fn] of Object.entries({diagnostics:diagnosticsPanel,'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
       const panel=ui(id);panel.replaceChildren();fn(panel,scope,report,links);
     }
   }
