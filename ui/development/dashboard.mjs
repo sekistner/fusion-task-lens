@@ -1025,7 +1025,8 @@ function cardLimitsPanel(parent, scope, report) {
       const charge = hit.charge, top = charge?.largest, session = hit.session;
       return [
         cell(anchor(hit.id,report.projectId), stamp(hit.at)+(valid(hit.retries) ? ' · '+units(hit.retries,'recorded retry','recorded retries') : '')),
-        cell(number(charge?.total), charge ? number(charge.input)+' input · '+number(charge.output)+' output · '+number(charge.writes)+' cache writes' : ''),
+        cell(number(charge?.total), charge ? number(charge.input)+' input · '+number(charge.output)+' output · '+number(charge.writes)+' cache writes'
+          : valid(hit.countedAtGrant) ? number(hit.countedAtGrant)+' recorded at the later grant' : ''),
         cell(number(hit.budget?.limit), hit.budget ? pretty(hit.budget.source)+' · seen '+stamp(hit.observedAt)+' UTC' : ''),
         cell(top?.model || 'Unknown', top ? [top.provider,number(top.tokens)+' tokens ('+pct(100*top.tokens/charge.total)+')'].filter(Boolean).join(' · ') : ''),
         cell(session?.model || 'Unknown', session ? [session.provider,pretty(session.stage),stamp(session.at)+' UTC'].filter(Boolean).join(' · ') : ''),
@@ -1049,7 +1050,7 @@ function cardLimitsPanel(parent, scope, report) {
       limits.days.map(d=>[d.date,number(d.soft),number(d.hard)]),'Dated budget events within the selected period');
     parent.append(detail);
   }
-  parent.append(el('p','Each dated warning or stop counts once. Alerts cleared between five-minute observations can be missed.','panel-note'));
+  parent.append(el('p','Each dated warning or stop counts once. Grant records can recover earlier stops. Alerts cleared between observations can be missed.','panel-note'));
 }
 
 function reviewPanel(parent,scope) {
