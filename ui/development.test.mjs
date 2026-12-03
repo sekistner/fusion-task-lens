@@ -238,3 +238,21 @@ test('first-worker waits require complete publisher history linked to the select
   assert.equal(currentBottleneck(scope,queue,'zamler',publisher).tone,'quiet');
   assert.notEqual(currentBottleneck(scope,queue,'assay',{...publisher,runs:[{...run,historyComplete:false}]}).target,'publisher');
 });
+
+test('service availability keeps incomplete HTTP coverage and elapsed Pod readiness separate', async () => {
+  const { availabilityFacts, availabilityLogsHref }=await import('./development/dashboard.mjs');
+  const http={available:true,expected:10,passed:7,failed:1,unknown:2,failures:[]};
+  const readiness={available:true,samples:4,readySeconds:60,notReadySeconds:60,unknownSeconds:86280};
+  const data={http,readiness};
+  assert.equal(availabilityFacts(data).http.successPercent,'87.50%');
+  assert.equal(availabilityFacts(data).http.coveragePercent,'80.00%');
+  assert.equal(availabilityFacts(data).readiness.coveragePercent,'0.14%');
+  assert.equal(availabilityFacts({...data,http:{...http,unknown:0}}).http,null);
+  assert.equal(availabilityFacts({...data,readiness:{...readiness,unknownSeconds:0}}).readiness,null);
+  assert.equal(availabilityFacts({http:{...http,passed:0,failed:0,unknown:10}}).http.successPercent,null);
+  assert.equal(availabilityFacts({}).readiness,null);
+  assert.equal(availabilityLogsHref('https://metrics.example/d/svc/availability',7),
+    'https://metrics.example/d/svc/availability?viewPanel=7&from=now-24h&to=now');
+  assert.equal(availabilityLogsHref('https://user@metrics.example/d/svc/availability',7),null);
+  assert.equal(availabilityLogsHref('https://metrics.example/d/svc/availability'),null);
+});

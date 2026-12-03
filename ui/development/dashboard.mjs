@@ -800,6 +800,76 @@ export function grafanaHref(value) {
   } catch {return null;}
 }
 
+export function availabilityFacts(data) {
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const percent = (part, total) => total ? (100 * part / total).toFixed(2) + '%' : null;
+  let http = null, readiness = null;
+  const h = data?.http, r = data?.readiness;
+  if (h?.available === true && [h.passed,h.failed,h.unknown,h.expected].every(count) &&
+      h.expected > 0 && h.passed + h.failed + h.unknown === h.expected) {
+    const observed = h.passed + h.failed;
+    http = {...h, observed, successPercent:percent(h.passed,observed), coveragePercent:percent(observed,h.expected)};
+  }
+  if (r?.available === true && [r.samples,r.readySeconds,r.notReadySeconds,r.unknownSeconds].every(count) &&
+      r.samples > 0 && r.readySeconds + r.notReadySeconds + r.unknownSeconds === 86400) {
+    readiness = {...r, coveragePercent:percent(r.readySeconds+r.notReadySeconds,86400)};
+  }
+  return {http,readiness};
+}
+
+export function availabilityLogsHref(base,panelId) {
+  const source = grafanaHref(base);
+  if (!source || !Number.isSafeInteger(panelId) || panelId < 1) return null;
+  const url = new URL(source);
+  url.searchParams.set('viewPanel',String(panelId));
+  url.searchParams.set('from','now-24h');
+  url.searchParams.set('to','now');
+  return url.href;
+}
+
+function availabilityPanel(parent,report,links) {
+  const data = report.availability24h;
+  parent.replaceChildren();
+  parent.hidden = !data;
+  if (!data) return;
+  const head = el('div',null,'release-head');
+  head.append(el('h2','Fusion availability · past 24 hours'));
+  if (data.windowEnd) head.append(el('small','Through '+stamp(data.windowEnd)+' UTC','method'));
+  parent.append(head);
+  const {http,readiness} = availabilityFacts(data);
+  const facts = el('div',null,'availability-grid');
+  const service = el('div'), pod = el('div');
+  service.append(el('h3','External HTTP health'));
+  if (http) {
+    service.append(el('strong',http.successPercent || 'No observed checks','availability-value'));
+    service.append(el('p',number(http.passed)+' passed · '+number(http.failed)+' failed · '+number(http.unknown)+' missing.'));
+    service.append(el('p',number(http.observed)+' of '+number(http.expected)+' five-minute checks observed ('+http.coveragePercent+').','method'));
+    if (http.latestAt) service.append(el('p','Last observed '+stamp(http.latestAt)+' UTC.','method'));
+  } else service.append(el('p','External health-check records are unavailable.','empty'));
+  pod.append(el('h3','Kubernetes Pod readiness'));
+  if (readiness) {
+    pod.append(el('strong',preciseDuration(readiness.readySeconds)+' Ready','availability-value'));
+    pod.append(el('p',preciseDuration(readiness.notReadySeconds)+' unavailable · '+preciseDuration(readiness.unknownSeconds)+' unmeasured.'));
+    pod.append(el('p',readiness.coveragePercent+' time coverage across '+number(readiness.samples)+' observations.','method'));
+    if (readiness.latestAt) pod.append(el('p','Last observed '+(readiness.latestReady?'Ready':'unavailable')+' at '+stamp(readiness.latestAt)+' UTC.','method'));
+  } else pod.append(el('p','Historical Pod Ready observations are unavailable.','empty'));
+  facts.append(service,pod);parent.append(facts);
+  if (http && array(http.failures).length) {
+    const detail = el('details',null,'publisher-attempts');
+    const groups = http.failureGroups || http.failures.length;
+    const label = groups === http.failures.length ? String(groups) : http.failures.length+' of '+groups;
+    detail.append(el('summary',label+' observed failure '+(groups===1?'group':'groups')+' · UTC'));
+    const at = value => Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().slice(5,19).replace('T',' ') : 'Unobserved';
+    table(detail,[['Prior pass'],['Failed checks'],['Next pass'],['Observed result']],
+      http.failures.map(f=>[at(f.before),f.checks>1?at(f.firstAt)+' – '+at(f.lastAt):at(f.firstAt),at(f.after),array(f.reasons).join(', ')]),
+      'Failed external checks and adjacent successful observations');
+    parent.append(detail);
+  }
+  parent.append(el('p','The five-minute HTTP sample cannot determine exact downtime. Pod time counts intervals between matching observations up to 90 seconds apart.','panel-note'));
+  const source = availabilityLogsHref(links?.controllerDashboardUrl,links?.availabilityLogsPanelId);
+  if (source) parent.append(external('Inspect external health checks in Grafana',source));
+}
+
 function bottleneckSummary(parent,scope,report,scopeKey,period,links,stale) {
   parent.replaceChildren();parent.hidden=!scope.diagnostics;
   if(parent.hidden) return;
@@ -971,7 +1041,7 @@ function start() {
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
   let report,links={},linksSample=null,lastFailure='',busy=false;
-  let requestedSection=['#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme'].includes(location.hash)?location.hash.slice(1):null;
+  let requestedSection=['#bottleneck-summary','#bottlenecks','#production','#release-queue','#cutouts','#programme','#availability','#publisher'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   function render(){
     if(!report)return;
@@ -1003,6 +1073,7 @@ function start() {
       const opt=el('option',v.label);opt.value=key;opt.selected=currentPeriod===key;select.append(opt);
     }
     bottleneckSummary(ui('bottleneck-summary'),scope,report,currentScope,period,links,stale);
+    availabilityPanel(ui('availability'),report,links);
     programmePanel(ui('programme'),scope,report);
     releaseQueuePanel(ui('release-queue'),report,currentScope,links);
     publisherPanel(ui('publisher'),report,currentScope,links);
