@@ -222,6 +222,80 @@ function cutoutPanel(parent, report, scope) {
   parent.append(details);
 }
 
+export function deploymentSourceHref(base, revision) {
+  if (typeof base!=='string' || !/^[a-f0-9]{40}$/.test(revision || '')) return null;
+  try {
+    const url=new URL(base);
+    if (url.protocol!=='https:' || url.username || url.password || url.search || url.hash ||
+        !url.pathname.endsWith('/commit/')) return null;
+    return new URL(revision,url).href;
+  } catch {return null;}
+}
+function workflowHref(base) {
+  if (typeof base!=='string') return null;
+  try {
+    const url=new URL(base);
+    if (url.protocol!=='https:' || url.username || url.password || url.hash || !url.pathname.endsWith('/actions') ||
+        [...url.searchParams].some(([name,value])=>name!=='workflow' || !/^[a-z0-9_-]+[.]ya?ml$/i.test(value))) return null;
+    return url.href;
+  } catch {return null;}
+}
+function deploymentPanel(parent,report,scope,links) {
+  parent.replaceChildren();
+  const data=report.productionDeployment;
+  parent.hidden=!Array.isArray(data?.scopes) || !data.scopes.includes(scope);
+  if (parent.hidden) return;
+  const title=el('div',null,'release-head');
+  title.append(el('h2','Production deployment'));
+  if (data.observedAt) title.append(el('small','Observed '+stamp(data.observedAt)+' UTC','method'));
+  parent.append(title);
+  if (data.available!==true || !Array.isArray(data.images) || !valid(data.ready) || !valid(data.desired)) {
+    parent.append(el('p','Production telemetry was unavailable at this sample.','empty'));
+    return;
+  }
+  parent.append(el('p',(data.workload || 'Workload')+' · Ready replicas '+number(data.ready)+' / '+number(data.desired)));
+  for (const image of data.images) {
+    if (typeof image.tag!=='string' || !/^sha256:[a-f0-9]{64}$/.test(image.digest || '') || !valid(image.readyPods)) continue;
+    const details=el('details',null,'deployment-image'), summary=el('summary');
+    summary.append(el('code',image.tag),document.createTextNode(' · '+number(image.readyPods)+' ready'));
+    details.append(summary,el('code',image.digest));
+    parent.append(details);
+  }
+  function external(label,href) {
+    const node=el(href?'a':'span',label);
+    if (href) {node.href=href;node.target='_blank';node.rel='noopener noreferrer';}
+    return node;
+  }
+  const comparison=data.comparison;
+  if (data.complete!==true || data.stable!==true || typeof comparison?.directoryMatches!=='boolean') {
+    const state=data.complete===false?'Ready image coverage is incomplete.':data.stable===false?
+      'The deployment has not converged on one ready image.':'Protected source comparison unavailable.';
+    parent.append(el('p',state,'method'));
+  } else {
+    const row=el('p',null,'deployment-source');
+    const revision=comparison.directoryMatches?comparison.head:comparison.change;
+    if (/^[a-f0-9]{40}$/.test(revision || '')) {
+      row.append(document.createTextNode(comparison.directoryMatches?'The application directory matches protected ':
+        'Application source changed on protected main '),
+        external(revision.slice(0,8),deploymentSourceHref(links?.protectedCommitBase,revision)));
+      if (!comparison.directoryMatches && Number.isFinite(Date.parse(comparison.changedAt))) {
+        row.append(document.createTextNode(' · '+stamp(comparison.changedAt)+' UTC'));
+        const age=(Date.parse(data.observedAt)-Date.parse(comparison.changedAt))/1000;
+        if (valid(age)) row.append(document.createTextNode(' · '+duration(age)+' since that change'));
+      }
+      parent.append(row);
+    }
+    const cards=array(comparison.cards).filter(card=>cardId(card?.id) && (scope==='project' || card.scope===scope));
+    if (cards.length) {
+      const row=el('div',null,'release-identity');row.append(el('span','Integrated work in this change','method'));
+      for (const card of cards) row.append(anchor(card.id,report.projectId));
+      parent.append(row);
+    }
+  }
+  const href=workflowHref(links?.imageWorkflowUrl);
+  if (href) parent.append(external('Open image workflow',href));
+}
+
 function releaseQueuePanel(parent, report, scope, links) {
   parent.replaceChildren();
   const queue=report.liveReleaseQueue;
@@ -555,6 +629,7 @@ function start() {
   let currentScope=search.get('scope')||'project';
   let currentPeriod=search.get('period')==='day'?'day':'week';
   let report,links={},lastFailure='',busy=false;
+  let requestedSection=['#production','#release-queue','#cutouts','#programme'].includes(location.hash)?location.hash.slice(1):null;
   const notice=msg=>{const box=ui('notice');box.className=msg?'notice':'';box.textContent=msg;};
   function render(){
     if(!report)return;
@@ -587,6 +662,7 @@ function start() {
     }
     programmePanel(ui('programme'),scope,report);
     releaseQueuePanel(ui('release-queue'),report,currentScope,links);
+    deploymentPanel(ui('production'),report,currentScope,links);
     cutoutPanel(ui('cutouts'),report,currentScope);
     const cards=ui('summary');cards.replaceChildren();
     summary(cards,number(scope.completed),'Completed',number(scope.started)+' started in period');
@@ -597,6 +673,10 @@ function start() {
     ui('block-note').textContent='Current snapshot · '+stamp(report.generatedAt)+' UTC';
     for(const [id,fn] of Object.entries({'phase-panel':phasePanel,'flow-panel':flowPanel,blockers:blockersPanel,quality:qualityPanel,models:modelPanel,reviews:reviewPanel,coverage:coveragePanel})){
       const panel=ui(id);panel.replaceChildren();fn(panel,scope,report,links);
+    }
+    if (requestedSection && !ui(requestedSection).hidden) {
+      const target=ui(requestedSection);requestedSection=null;
+      requestAnimationFrame(()=>target.scrollIntoView({block:'start'}));
     }
   }
   async function refresh(){
