@@ -120,4 +120,5 @@ details{margin-top:.7rem}summary{cursor:pointer;color:var(--accent);font-size:.8
 .project-scheduling>div{display:flex;align-items:baseline;flex-wrap:wrap;gap:.2rem 1rem}
 .project-scheduling h2{font-size:1.04rem;letter-spacing:normal}
 .project-scheduling p{margin:.25rem 0 0}
+.comparison-digest{overflow-wrap:anywhere}
 #limit-panel .panel-heading{margin-top:1.2rem}
