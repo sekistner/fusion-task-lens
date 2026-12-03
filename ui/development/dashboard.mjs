@@ -33,6 +33,18 @@ export function programmeRecord(record) {
     /^[a-f0-9]{40}$/i.test(record.revision||'') ? record : null;
 }
 
+const releaseStates = ['passed','failed','otherFinished','running','waitingForSlots','waitingForDependencies','waitingForOther'];
+export function releaseChecksFor(queue, scope) {
+  if (queue?.available!==true || !Array.isArray(queue.checks)) return null;
+  for (const check of queue.checks) {
+    if (!check || !/^[a-f0-9]{32}$/.test(check.uuid) || !/^[a-f0-9]{40}$/.test(check.source) ||
+        !Array.isArray(check.cards) || !Number.isFinite(Date.parse(check.enqueuedAt)) ||
+        !releaseStates.every(key=>Number.isSafeInteger(check[key]) && check[key]>=0) ||
+        releaseStates.reduce((total,key)=>total+check[key],0)!==check.total) return null;
+  }
+  return queue.checks.filter(check=>scope==='project' || check.cards.some(card=>card?.scope===scope));
+}
+
 const stamp = (value, fmt = utcFormat) => typeof value === 'string' && Number.isFinite(Date.parse(value))
   ? fmt.format(new Date(value)) : '—';
 const pct = n => valid(n) ? number(n) + '%' : '—';
@@ -158,6 +170,57 @@ function table(container, headers, rows, caption) {
 function summary(parent, stat, label, description) {
   const tile=el('article',null,'metric');
   tile.append(el('p',label,'metric-label'),el('strong',stat),el('small',description));parent.append(tile);
+}
+function releaseQueuePanel(parent, report, scope, links) {
+  parent.replaceChildren();
+  const queue=report.liveReleaseQueue;
+  parent.hidden=!queue;
+  if (!queue) return;
+  const checks=releaseChecksFor(queue,scope);
+  const top=el('div',null,'release-head');
+  top.append(el('h2','Live release queue'));
+  if (queue.observedAt) top.append(el('small','Observed '+stamp(queue.observedAt)+' UTC','method'));
+  parent.append(top);
+  if (!checks || !checks.length) {
+    const empty=scope==='project'?'No active candidate release.':'No active release is linked to an integrated card in this scope.';
+    parent.append(el('p',checks?empty:'The release queue was unavailable at this sample.','empty'));
+    return;
+  }
+  for (const check of checks) {
+    const entry=el('article',null,'release-entry');
+    const identity=el('div',null,'release-identity');
+    const cards=check.cards.filter(card=>cardId(card?.id) && (scope==='project' || card.scope===scope));
+    for (const card of cards) identity.append(anchor(card.id,report.projectId));
+    identity.append(el('code',check.source.slice(0,8)));
+    const elapsed=(Date.parse(queue.observedAt)-Date.parse(check.enqueuedAt))/1000;
+    if (valid(elapsed)) identity.append(el('span',duration(elapsed)+' since admission','method'));
+    const href=buildsetHref(links?.zuulBuildsetBase,check.uuid);
+    if (href) {
+      const link=el('a','Open '+number(check.total)+'-job check');link.href=href;
+      link.target='_blank';link.rel='noopener noreferrer';identity.append(link);
+    }
+    entry.append(identity);
+    const states=el('div',null,'release-states');
+    const waiting=check.waitingForSlots+check.waitingForDependencies+check.waitingForOther;
+    const figures=[['Passed',check.passed],['Running',check.running],['Waiting',waiting]];
+    if (check.failed) figures.push(['Failed',check.failed]);
+    if (check.otherFinished) figures.push(['Other terminal results',check.otherFinished]);
+    for (const [label,value] of figures) {
+      const item=el('span');item.append(el('strong',number(value)),document.createTextNode(' '+label));states.append(item);
+    }
+    entry.append(states);
+    const waits=[];
+    if (check.waitingForSlots) waits.push(number(check.waitingForSlots)+' waiting for a semaphore');
+    if (check.waitingForDependencies) waits.push(number(check.waitingForDependencies)+' waiting for dependencies');
+    if (check.waitingForOther) waits.push(number(check.waitingForOther)+' awaiting another start condition');
+    if (waits.length) entry.append(el('p',waits.join(' · '),'method'));
+    parent.append(entry);
+  }
+  if (valid(queue.slots?.inUse) && valid(queue.slots?.max)) {
+    parent.append(el('p','Shared build slots in use across CI · '+number(queue.slots.inUse)+' of '+number(queue.slots.max),'method release-capacity'));
+  } else {
+    parent.append(el('p','Shared build-slot occupancy unavailable.','method release-capacity'));
+  }
 }
 function programmePanel(parent,scope,report) {
   parent.replaceChildren();
@@ -455,6 +518,7 @@ function start() {
       const opt=el('option',v.label);opt.value=key;opt.selected=currentPeriod===key;select.append(opt);
     }
     programmePanel(ui('programme'),scope,report);
+    releaseQueuePanel(ui('release-queue'),report,currentScope,links);
     const cards=ui('summary');cards.replaceChildren();
     summary(cards,number(scope.completed),'Completed',number(scope.started)+' started in period');
     summary(cards,number(scope.wip),'Work in progress',number(scope.inReview)+' in review now');
