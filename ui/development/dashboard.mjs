@@ -109,7 +109,7 @@ export async function fetchCiComparison(projectId,card,author,token,signal) {
   const response=await readFusion('/api/tasks/'+card+'/documents/'+comparisonKey+'?'+query,token,signal);
   if (!response.ok) throw Error('Comparison unavailable');
   const doc=await response.json();
-  if (doc?.taskId!==card || doc.key!==comparisonKey || doc.author!==author || !Number.isSafeInteger(doc.revision) ||
+  if (doc?.taskId!==card || doc.key!==comparisonKey || doc.author!==author || !comparisonTime(doc.updatedAt) || !Number.isSafeInteger(doc.revision) ||
       doc.revision<1 || typeof doc.content!=='string' || doc.content.length>16384) throw Error('Unexpected comparison source');
   const bytes=new TextEncoder().encode(doc.content);
   const digest=await crypto.subtle.digest('SHA-256',bytes);
@@ -123,7 +123,7 @@ export async function fetchCiComparison(projectId,card,author,token,signal) {
     (run.queueSeconds===null || valid(run.queueSeconds)) && (run.url===null || typeof run.url==='string');
   const cases=record?.cases;
   if (record?.schema!=='development-ci-comparison/v1' || record.projectId!==projectId || !shortLabel(record.label) ||
-      !comparisonTime(record.measuredAt) || !runOk(record.baseline) || !runOk(record.candidate) || !cases ||
+      !comparisonTime(record.measuredAt) || measured>Date.parse(doc.updatedAt)+1000 || !runOk(record.baseline) || !runOk(record.candidate) || !cases ||
       ![cases.baseline,cases.candidate,cases.matched].every(n=>Number.isSafeInteger(n) && n>=0) ||
       cases.matched>Math.min(cases.baseline,cases.candidate) || typeof cases.sameOutcomes!=='boolean' ||
       typeof cases.sameSkipReasons!=='boolean' || ![cases.baselineSha256,cases.candidateSha256].every(s=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s))) {

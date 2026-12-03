@@ -15,7 +15,8 @@ const sample={schema:'development-ci-comparison/v1',projectId:project,measuredAt
 
 function envelope(data=sample) {
   const content=JSON.stringify(data);
-  return {taskId:card,key,author,revision:2,content,contentHash:'sha256:'+createHash('sha256').update(content).digest('hex')};
+  return {taskId:card,key,author,revision:2,updatedAt:'2026-03-05T13:05:00Z',content,
+    contentHash:'sha256:'+createHash('sha256').update(content).digest('hex')};
 }
 
 test('reads the measured comparison independently with the original project, reporting card, author and document hash',async t=>{
@@ -32,7 +33,8 @@ test('reads the measured comparison independently with the original project, rep
   assert.equal(data.comparable,true);assert.equal(data.reductionSeconds,35.5);
   assert.ok(Math.abs(data.reductionPercent-100*35.5/125.75)<1e-10);
   assert.equal(data.candidate.queueSeconds,null);assert.ok(Date.parse(data.checkedAt));
-  for (const change of [{taskId:'DEV-12'},{author:'another author'},{key:'another-key'},{contentHash:'sha256:'+'1'.repeat(64)},{revision:0}]) {
+  for (const change of [{taskId:'DEV-12'},{author:'another author'},{key:'another-key'},{contentHash:'sha256:'+'1'.repeat(64)},
+    {revision:0},{updatedAt:'unknown'},{updatedAt:'2026-03-05T12:59:58Z'}]) {
     record={...envelope(),...change};await assert.rejects(read());
   }
   for(const changed of [{projectId:'another-project'},{measuredAt:'unknown'},{baseline:{...run,runSeconds:-1}},
@@ -74,6 +76,8 @@ test('requires two completed executions and refuses two measurements of the same
   for (const change of [
     {measuredAt:run.startedAt},
     {measuredAt:'2026-03-05T12:02:04Z'},
+    {measuredAt:'2026-04-05T13:00:00Z',baseline:{...run,startedAt:'2026-04-05T12:00:00Z'},
+      candidate:{...sample.candidate,startedAt:'2026-04-05T12:00:00Z'}},
     {candidate:{...sample.candidate,url:build}},
     {candidate:{...sample.candidate,url:build.replace('.test/', '.test:443/')}},
     {candidate:{...sample.candidate,source:[run.source]}},
